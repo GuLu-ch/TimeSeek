@@ -18,9 +18,9 @@ from timeseek.config import (
     normalize_host,
 )
 from timeseek.logging_setup import (
+    FILE_LOG_BACKUPS,
+    FILE_LOG_MAX_BYTES,
     ROOT_LOGGER_NAME,
-    CallbackLogHandler,
-    attach_callback_handler,
     setup_logging,
 )
 
@@ -37,6 +37,8 @@ class TestDefaults:
         assert cfg.sync_on_start is True
         assert cfg.minimize_to_tray is True
         assert cfg.notify is True
+        assert cfg.dry_run is False
+        assert cfg.theme == "auto"
 
     def test_default_sources_are_valid_and_unique(self):
         hosts = [s.host for s in Config().sources]
@@ -128,6 +130,8 @@ class TestFromDict:
                 "sync_on_start": [],
                 "minimize_to_tray": {},
                 "notify": "no",
+                "dry_run": "yes",
+                "theme": "neon",
             }
         )
         assert cfg.rounds == 2
@@ -137,6 +141,26 @@ class TestFromDict:
         assert cfg.sync_on_start is True
         assert cfg.minimize_to_tray is True
         assert cfg.notify is False
+        assert cfg.dry_run is True
+        assert cfg.theme == "auto"
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("dark", "dark"),
+            ("light", "light"),
+            ("auto", "auto"),
+            (" LIGHT ", "light"),
+            ("Light", "light"),
+            ("neon", "auto"),
+            ("", "auto"),
+            (None, "auto"),
+            (123, "auto"),
+        ],
+    )
+    def test_theme_is_normalized(self, raw, expected):
+        cfg = Config.from_dict({"theme": raw})
+        assert cfg.theme == expected
 
     def test_nan_and_inf_timeout_fall_back(self):
         assert Config.from_dict({"timeout": float("nan")}).timeout == 2.0
@@ -325,24 +349,30 @@ class TestLogging:
         managed = [h for h in logger.handlers if getattr(h, "_timeseek_managed", False)]
         assert len(managed) == 1
 
-    def test_callback_handler_receives_formatted_messages(self, tmp_path):
+    def test_debug_details_are_written_with_milliseconds(self, tmp_path):
+        log_path = tmp_path / "timeseek.log"
+        logger = setup_logging(log_path)
+        logger.debug("SNTP 细节 offset=%+.6f", 0.123456)
+        for handler in logger.handlers:
+            handler.flush()
+        text = log_path.read_text(encoding="utf-8")
+        assert "SNTP 细节 offset=+0.123456" in text
+        assert "[DEBUG" in text
+        import re
+
+        assert re.search(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} \[DEBUG", text)
+
+    def test_rotation_limits(self, tmp_path):
         logger = setup_logging(tmp_path / "timeseek.log")
-        received: list[str] = []
-        handler = attach_callback_handler(received.append)
-        assert isinstance(handler, CallbackLogHandler)
-        logger.info("同步完成 %s", "ok")
-        assert len(received) == 1
-        assert "同步完成 ok" in received[0]
-        logger.removeHandler(handler)
-        handler.close()
+        file_handlers = [h for h in logger.handlers if hasattr(h, "maxBytes")]
+        assert len(file_handlers) == 1
+        assert file_handlers[0].maxBytes == FILE_LOG_MAX_BYTES == 1024 * 1024
+        assert file_handlers[0].backupCount == FILE_LOG_BACKUPS == 3
 
-    def test_callback_handler_swallows_callback_errors(self, tmp_path):
-        logger = setup_logging(tmp_path / "timeseek.log")
-
-        def boom(_: str) -> None:
-            raise RuntimeError("window closed")
-
-        handler = attach_callback_handler(boom)
-        logger.info("不应抛出异常")
-        logger.removeHandler(handler)
-        handler.close()
+    def test_console_handler_is_optional(self, tmp_path):
+        logger = setup_logging(tmp_path / "timeseek.log", console=False)
+        assert all(not isinstance(h, logging.StreamHandler) or hasattr(h, "maxBytes") for h in logger.handlers)
+        logger = setup_logging(tmp_path / "timeseek.log", console=True)
+        streams = [h for h in logger.handlers if isinstance(h, logging.StreamHandler) and not hasattr(h, "maxBytes")]
+        assert len(streams) == 1
+        assert streams[0].level == logging.INFO

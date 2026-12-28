@@ -23,19 +23,11 @@ TIMEOUT_MIN, TIMEOUT_MAX = 0.2, 30.0
 INTERVAL_MIN, INTERVAL_MAX = 1, 1440
 DEFAULT_PORT = 123
 
-# 默认时间源：国内公共 NTP 优先，同时包含国际来源作为兜底
+# 默认时间源：阿里云、腾讯云、国家授时中心；用户可在界面/配置中自行添加更多来源
 DEFAULT_SOURCES: tuple[tuple[str, int], ...] = (
-    ("ntp.aliyun.com", DEFAULT_PORT),
-    ("ntp1.aliyun.com", DEFAULT_PORT),
-    ("ntp.tencent.com", DEFAULT_PORT),
-    ("time1.cloud.tencent.com", DEFAULT_PORT),
-    ("ntp.sjtu.edu.cn", DEFAULT_PORT),
-    ("ntp.ntsc.ac.cn", DEFAULT_PORT),
-    ("time.windows.com", DEFAULT_PORT),
-    ("time.apple.com", DEFAULT_PORT),
-    ("time.cloudflare.com", DEFAULT_PORT),
-    ("cn.pool.ntp.org", DEFAULT_PORT),
-    ("pool.ntp.org", DEFAULT_PORT),
+    ("ntp.aliyun.com", DEFAULT_PORT),  # 阿里云
+    ("ntp.tencent.com", DEFAULT_PORT),  # 腾讯云
+    ("ntp.ntsc.ac.cn", DEFAULT_PORT),  # 国家授时中心
 )
 
 
@@ -104,6 +96,8 @@ class Config:
     sync_on_start: bool = True
     minimize_to_tray: bool = True
     notify: bool = True
+    dry_run: bool = False
+    theme: str = "auto"  # auto（跟随系统） / dark / light
 
     # ---- 校验后的字段读写 ----
     def normalize(self) -> "Config":
@@ -117,6 +111,8 @@ class Config:
         self.sync_on_start = _to_bool(self.sync_on_start, True)
         self.minimize_to_tray = _to_bool(self.minimize_to_tray, True)
         self.notify = _to_bool(self.notify, True)
+        self.dry_run = _to_bool(self.dry_run, False)
+        self.theme = normalize_theme(self.theme)
         self.sources = dedupe_sources(self.sources)
         return self
 
@@ -134,6 +130,8 @@ class Config:
             "sync_on_start": self.sync_on_start,
             "minimize_to_tray": self.minimize_to_tray,
             "notify": self.notify,
+            "dry_run": self.dry_run,
+            "theme": self.theme,
         }
 
     @classmethod
@@ -165,12 +163,26 @@ class Config:
             sync_on_start=data.get("sync_on_start", default.sync_on_start),
             minimize_to_tray=data.get("minimize_to_tray", default.minimize_to_tray),
             notify=data.get("notify", default.notify),
+            dry_run=data.get("dry_run", default.dry_run),
+            theme=data.get("theme", default.theme),
         )
         return cfg.normalize()
 
     def copy(self) -> "Config":
         """返回深拷贝（通过字典往返，避免共享可变列表）。"""
         return Config.from_dict(self.to_dict())
+
+
+THEME_CHOICES = ("auto", "dark", "light")
+
+
+def normalize_theme(value: Any) -> str:
+    """规范化主题偏好为 auto / dark / light，非法值回退 auto。"""
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in THEME_CHOICES:
+            return text
+    return "auto"
 
 
 def default_sources() -> list[SourceConfig]:

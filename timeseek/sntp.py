@@ -6,11 +6,14 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import socket
 import struct
 import time
 from dataclasses import dataclass
+
+log = logging.getLogger(__name__)
 
 NTP_PORT = 123
 NTP_PACKET_SIZE = 48
@@ -237,6 +240,14 @@ def query(host: str, port: int = NTP_PORT, timeout: float = 2.0) -> NtpResult:
         raise ValueError("timeout 必须为正数")
 
     addresses = _resolve(host, port)
+    log.debug(
+        "SNTP 查询 %s:%s（超时 %.2f 秒，解析到 %d 个地址：%s）",
+        host,
+        port,
+        timeout,
+        len(addresses),
+        ", ".join(str(item[1]) for item in addresses),
+    )
     overall_deadline = time.monotonic() + timeout
     last_error: NtpError | None = None
 
@@ -249,6 +260,7 @@ def query(host: str, port: int = NTP_PORT, timeout: float = 2.0) -> NtpResult:
         left = len(addresses) - index
         attempt_timeout = remaining if left <= 1 else max(0.2, remaining / left)
         attempt_deadline = min(overall_deadline, now + attempt_timeout)
+        log.debug("  尝试 %s（本次最多等待 %.2f 秒）", sockaddr, attempt_timeout)
 
         t1 = time.time()
         request, originate = build_request(t1)
@@ -264,19 +276,32 @@ def query(host: str, port: int = NTP_PORT, timeout: float = 2.0) -> NtpResult:
             sock.settimeout(remaining)
             data = sock.recv(512)
             t4 = time.time()
-            return parse_response(
+            result = parse_response(
                 data, originate, host=host, port=port, t1=t1, t4=t4
             )
+            log.debug(
+                "  收到 %s 响应：offset=%+.6f s, delay=%.2f ms, stratum=%s, rtt=%.2f ms",
+                host,
+                result.offset,
+                result.delay * 1000.0,
+                result.stratum,
+                (t4 - t1) * 1000.0,
+            )
+            return result
         except socket.timeout:
             last_error = NtpError("请求超时")
+            log.debug("  %s 地址 %s 超时（%.2f 秒内无响应）", host, sockaddr, attempt_timeout)
         except ConnectionResetError:
             # Windows 下 UDP 端口不可达会触发 ICMP 并被转换为连接重置
             last_error = NtpError("连接被重置（服务器端口不可达）")
+            log.debug("  %s 地址 %s 端口不可达（ConnectionResetError）", host, sockaddr)
         except NtpError as exc:
             # 收到响应但内容不合法：换一个地址也没有意义，直接报告
+            log.debug("  %s 响应校验失败：%s", host, exc)
             raise exc
         except OSError as exc:
             last_error = NtpError(f"网络错误: {exc.strerror or exc}")
+            log.debug("  %s 地址 %s 网络错误：%s", host, sockaddr, exc)
         finally:
             if sock is not None:
                 try:
@@ -284,4 +309,5 @@ def query(host: str, port: int = NTP_PORT, timeout: float = 2.0) -> NtpResult:
                 except OSError:
                     pass
 
+    log.debug("SNTP 查询 %s 最终失败：%s", host, last_error or "请求超时")
     raise last_error or NtpError("请求超时")

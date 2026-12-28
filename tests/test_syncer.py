@@ -432,6 +432,65 @@ class TestValidationAndRobustness:
         assert cfg.to_dict() == before
 
 
+class TestProbeSources:
+    def test_probes_each_source_once_and_waits_for_all(self):
+        from timeseek.syncer import probe_sources
+
+        def slow_ok(host, port, timeout):
+            time.sleep(0.06)
+            return ok_result(host, delay=0.03, offset=-0.02)
+
+        fake = FakeQuery(
+            {
+                "a.test": [NtpError("请求超时")],
+                "b.test": [ok_result("b.test", delay=0.01, offset=0.01)],
+                "c.test": [slow_ok],
+            }
+        )
+        cfg = make_config()
+        results = probe_sources(cfg.sources, timeout=0.5, query_fn=fake, round_grace=0.1)
+        assert [r.host for r in results] == ["a.test", "b.test", "c.test"]
+        assert results[0].ok is False and results[0].error == "请求超时"
+        assert results[1].ok is True and results[1].delay == pytest.approx(0.01)
+        # 即使 b 先成功，也要等待较慢的 c 返回
+        assert results[2].ok is True and results[2].offset == pytest.approx(-0.02)
+        assert results[2].delay == pytest.approx(0.03)
+        assert [fake.calls_for(h) for h in ("a.test", "b.test", "c.test")] == [1, 1, 1]
+
+    def test_probe_stuck_source_is_bounded(self):
+        from timeseek.syncer import probe_sources
+
+        def stuck(host, port, timeout):
+            time.sleep(5.0)
+            return ok_result(host)
+
+        fake = FakeQuery(
+            {"a.test": [stuck], "b.test": [NtpError("域名解析失败")], "c.test": [NtpError("请求超时")]}
+        )
+        started = time.monotonic()
+        results = probe_sources(make_config().sources, timeout=0.1, query_fn=fake, round_grace=0.08)
+        elapsed = time.monotonic() - started
+        assert results[0].ok is False and results[0].error == TIMEOUT_ERROR
+        assert elapsed < 0.8
+
+    def test_probe_empty_and_disabled_sources(self):
+        from timeseek.syncer import probe_sources
+
+        assert probe_sources([], timeout=0.1) == []
+        # probe_sources 只探测传入的来源，不关心 enabled 标志（由调用方决定传哪些）
+        fake = FakeQuery(default=ok_result("a.test"))
+        results = probe_sources([SourceConfig("a.test", enabled=False)], timeout=0.2, query_fn=fake, round_grace=0.05)
+        assert len(results) == 1 and results[0].ok is True
+
+    def test_probe_invalid_result_is_reported(self):
+        from timeseek.syncer import probe_sources
+
+        fake = FakeQuery({"a.test": [ok_result("a.test", offset=float("nan"))]})
+        results = probe_sources([SourceConfig("a.test")], timeout=0.2, query_fn=fake, round_grace=0.05)
+        assert results[0].ok is False
+        assert "数值非法" in results[0].error
+
+
 @pytest.mark.integration
 @pytest.mark.skipif(
     os.environ.get("TIMESEEK_NETWORK_TESTS") != "1",

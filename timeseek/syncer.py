@@ -22,7 +22,7 @@ ProgressFn = Callable[[str], None]
 # 整轮等待的额外宽限：覆盖线程调度与 DNS 解析等非 socket 超时开销
 DEFAULT_ROUND_GRACE = 0.3
 # 收到首个成功响应后，再短暂收集其它来源的响应（用于择优），随后立即结束本轮
-DEFAULT_SUCCESS_GRACE = 0.25
+DEFAULT_SUCCESS_GRACE = 0.35
 TIMEOUT_ERROR = "请求超时"
 COLLECT_WINDOW_ERROR = "未在收集时间内响应"
 
@@ -39,6 +39,22 @@ class SourceResult:
     stratum: int | None = None
     error: str | None = None
     attempts: int = 0
+
+    def display(self) -> str:
+        return self.host if self.port == 123 else f"{self.host}:{self.port}"
+
+
+@dataclass
+class ProbeResult:
+    """「测试全部来源」时单个来源的探测结果（只查询一次，不重试）。"""
+
+    host: str
+    port: int = 123
+    ok: bool = False
+    offset: float | None = None
+    delay: float | None = None
+    stratum: int | None = None
+    error: str | None = None
 
     def display(self) -> str:
         return self.host if self.port == 123 else f"{self.host}:{self.port}"
@@ -113,12 +129,14 @@ def _attempt_round(
     grace: float,
     cancel_event: threading.Event | None,
     success_grace: float = DEFAULT_SUCCESS_GRACE,
+    wait_all: bool = False,
 ) -> list[_Attempt]:
     """并发查询给定来源一次。
 
     结束条件（任一满足）：
     - 全部来源都已返回；
-    - 收到首个成功响应后经过了 ``success_grace`` 秒（短暂收集其它响应用于择优）；
+    - （``wait_all=False`` 时）收到首个成功响应后经过了 ``success_grace`` 秒
+      （短暂收集其它响应用于择优）；
     - 达到整轮截止时间 ``timeout + grace``；
     - 收到取消信号。
 
@@ -141,6 +159,17 @@ def _attempt_round(
             attempt = _do_query(query_fn, host, port, timeout)
         except BaseException as exc:  # noqa: BLE001 - 守护线程不得静默失败
             attempt = _Attempt(False, error=f"内部错误：{describe_exception(exc)}")
+        if attempt.ok:
+            log.debug(
+                "来源 %s:%s 成功：offset=%+.6fs, delay=%.2f ms, stratum=%s",
+                host,
+                port,
+                attempt.offset,
+                (attempt.delay or 0.0) * 1000.0,
+                attempt.stratum,
+            )
+        else:
+            log.debug("来源 %s:%s 失败：%s", host, port, attempt.error)
         with lock:
             outcomes[index] = attempt
             remaining -= 1
@@ -166,14 +195,15 @@ def _attempt_round(
             break
         if now >= deadline:
             break
-        with lock:
-            first_ok = first_success_at
-        if first_ok is not None and now >= first_ok + max(0.0, success_grace):
-            break
+        if not wait_all:
+            with lock:
+                first_ok = first_success_at
+            if first_ok is not None and now >= first_ok + max(0.0, success_grace):
+                break
 
     snapshot = list(outcomes)
     any_ok = any(item is not None and item.ok for item in snapshot)
-    if any_ok:
+    if any_ok and not wait_all:
         missing_error = COLLECT_WINDOW_ERROR
     elif cancelled:
         missing_error = "已取消"
@@ -224,6 +254,14 @@ def sync_time(
     results = [SourceResult(host=s.host, port=s.port) for s in sources]
     pending = list(range(len(sources)))
     rounds_used = 0
+    log.debug(
+        "同步引擎启动：%d/%d 个启用来源，最多 %d 轮，单次超时 %.2f 秒，成功收集窗口 %.2f 秒",
+        len(sources),
+        len(config.sources),
+        rounds,
+        timeout,
+        success_grace,
+    )
 
     for round_no in range(1, rounds + 1):
         if cancel_event is not None and cancel_event.is_set():
@@ -289,6 +327,16 @@ def sync_time(
             )
             best = results[best_index]
             elapsed = time.monotonic() - started
+            log.debug(
+                "第 %d 轮响应来源：%s；择优采用 %s（delay=%.2f ms, stratum=%s）",
+                round_no,
+                ", ".join(
+                    f"{results[i].display()}({format_ms(results[i].delay)})" for i in ok_indexes
+                ),
+                best.display(),
+                (best.delay or 0.0) * 1000.0,
+                best.stratum,
+            )
             _safe_progress(
                 on_progress,
                 f"第 {round_no} 轮成功：{len(ok_indexes)}/{len(pending)} 个来源响应，"
@@ -320,3 +368,40 @@ def sync_time(
         elapsed=elapsed,
         error=f"经过 {rounds_used} 轮尝试，{len(sources)} 个时间源均未返回有效响应",
     )
+
+
+def probe_sources(
+    sources: Sequence[SourceConfig],
+    timeout: float,
+    *,
+    query_fn: QueryFn | None = None,
+    round_grace: float = DEFAULT_ROUND_GRACE,
+) -> list[ProbeResult]:
+    """并发探测给定来源各一次（不重试、不择优、等待全部返回或超时）。
+
+    用于界面的「测试全部来源」。返回顺序与输入一致。
+    """
+    source_list = list(sources)
+    if not source_list:
+        return []
+    attempts = _attempt_round(
+        source_list,
+        query_fn or sntp_query,
+        float(timeout),
+        round_grace,
+        None,
+        success_grace=0.0,
+        wait_all=True,
+    )
+    return [
+        ProbeResult(
+            host=source.host,
+            port=source.port,
+            ok=attempt.ok,
+            offset=attempt.offset,
+            delay=attempt.delay,
+            stratum=attempt.stratum,
+            error=attempt.error,
+        )
+        for source, attempt in zip(source_list, attempts)
+    ]

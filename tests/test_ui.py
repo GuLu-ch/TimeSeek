@@ -1,0 +1,485 @@
+"""PySide6 界面组件与主窗口逻辑测试（使用 offscreen 平台插件，不需要真实显示器）。"""
+
+from __future__ import annotations
+
+import os
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+
+pytest.importorskip("PySide6")
+
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from timeseek import paths  # noqa: E402
+from timeseek import themes as themes_module  # noqa: E402
+from timeseek import ui as ui_module  # noqa: E402
+from timeseek.app import Application  # noqa: E402
+from timeseek.config import ConfigStore  # noqa: E402
+from timeseek.icon import icon_path, load_icon  # noqa: E402
+from timeseek.syncer import ProbeResult, SourceResult, SyncOutcome  # noqa: E402
+from timeseek.themes import (  # noqa: E402
+    DARK,
+    LIGHT,
+    build_stylesheet,
+    current_theme,
+    resolve_theme,
+    set_active_theme,
+)
+from timeseek.ui import (  # noqa: E402
+    MainWindow,
+    SourceDialog,
+    Stepper,
+    ToggleSwitch,
+)
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    application = QApplication.instance() or QApplication([])
+    yield application
+
+
+class TestAssetsAndTheme:
+    def test_icon_assets_exist(self):
+        ico = paths.resource_path("assets", "icon.ico")
+        png = paths.resource_path("assets", "icon.png")
+        assert ico.exists() and ico.stat().st_size > 10_000
+        assert png.exists() and png.stat().st_size > 10_000
+        assert icon_path() == ico
+
+    def test_load_icon(self, qapp):
+        icon = load_icon()
+        assert not icon.isNull()
+        assert not icon.pixmap(32, 32).isNull()
+
+    def test_stylesheet_defines_neutral_glass_theme(self):
+        qss = build_stylesheet(DARK)
+        assert 'QPushButton[variant="primary"]' in qss
+        assert 'QFrame[role="card"]' in qss
+        assert "border-radius" in qss
+        assert 'QLabel[role="headline"][level="ok"]' in qss
+        assert "QTreeWidget::item" in qss
+        # 中性配色：不使用大面积渐变
+        assert "qlineargradient" not in qss.lower()
+        assert DARK["primary_bg"] in qss
+        assert LIGHT["primary_bg"] in build_stylesheet(LIGHT)
+
+    def test_themes_define_same_keys(self):
+        assert set(DARK) == set(LIGHT)
+        assert DARK["name"] == "dark" and LIGHT["name"] == "light"
+
+    def test_resolve_theme(self):
+        assert resolve_theme("dark") == "dark"
+        assert resolve_theme("light") == "light"
+        assert resolve_theme("auto") in ("dark", "light")
+        assert resolve_theme("bogus") in ("dark", "light")
+        assert isinstance(themes_module.system_prefers_light(), bool)
+
+    def test_set_active_theme_does_not_mutate_palettes(self):
+        try:
+            assert set_active_theme("light")["name"] == "light"
+            assert current_theme()["name"] == "light"
+            assert set_active_theme("dark")["name"] == "dark"
+            assert current_theme()["name"] == "dark"
+        finally:
+            set_active_theme("dark")
+
+    def test_light_and_dark_have_distinct_text_colors(self):
+        assert DARK["text"] != LIGHT["text"]
+        assert DARK["window_top"] != LIGHT["window_top"]
+        # 状态色克制：只保留语义色，不存在装饰性高饱和渐变
+        for palette in (DARK, LIGHT):
+            assert palette["ok"] and palette["warn"] and palette["error"] and palette["info"]
+
+
+class TestStepper:
+    def test_initial_value_and_format(self, qapp):
+        stepper = Stepper(0.2, 30.0, step=0.5, decimals=1, value=2.0)
+        assert stepper.value() == 2.0
+        assert stepper._label.text() == "2.0"
+
+    def test_nudge_and_emits(self, qapp):
+        stepper = Stepper(1, 10, step=1, decimals=0, value=2)
+        emitted: list[float] = []
+        stepper.valueChanged.connect(emitted.append)
+        stepper._nudge(1)
+        assert stepper.value() == 3.0
+        assert stepper._label.text() == "3"
+        stepper._nudge(-1)
+        assert stepper.value() == 2.0
+        assert emitted == [3.0, 2.0]
+
+    def test_clamps_to_range_and_disables_buttons(self, qapp):
+        stepper = Stepper(0.2, 30.0, step=0.5, decimals=1, value=2.0)
+        stepper._nudge(-1)
+        stepper._nudge(-1)
+        stepper._nudge(-1)
+        stepper._nudge(-1)  # 0.0 → 截断为 0.2
+        assert stepper.value() == 0.2
+        assert stepper._minus.isEnabled() is False
+        assert stepper._plus.isEnabled() is True
+        stepper.setValue(999)
+        assert stepper.value() == 30.0
+        assert stepper._plus.isEnabled() is False
+        stepper.setValue(-5)
+        assert stepper.value() == 0.2
+
+    def test_set_value_same_does_not_emit(self, qapp):
+        stepper = Stepper(1, 10, value=5)
+        emitted: list[float] = []
+        stepper.valueChanged.connect(emitted.append)
+        stepper.setValue(5)
+        assert emitted == []
+        stepper.setValue(6)
+        assert emitted == [6.0]
+
+
+class TestToggleSwitch:
+    def test_set_checked_updates_offset_even_when_hidden(self, qapp):
+        switch = ToggleSwitch()
+        assert switch.isChecked() is False
+        switch.setChecked(True)
+        assert switch.isChecked() is True
+        assert switch._get_offset() == 1.0
+        switch.setChecked(False)
+        assert switch._get_offset() == 0.0
+
+    def test_user_click_emits_clicked_with_new_state(self, qapp):
+        switch = ToggleSwitch()
+        clicked: list[bool] = []
+        switch.clicked.connect(lambda checked=False: clicked.append(checked))
+        switch.click()
+        assert switch.isChecked() is True
+        assert clicked == [True]
+        switch.click()
+        assert switch.isChecked() is False
+        assert clicked == [True, False]
+
+    def test_disabled_switch_does_not_toggle(self, qapp):
+        switch = ToggleSwitch()
+        switch.setEnabled(False)
+        switch.click()
+        assert switch.isChecked() is False
+
+
+class TestSourceDialog:
+    def test_invalid_host_shows_inline_error(self, qapp):
+        dialog = SourceDialog(None, "添加时间源")
+        dialog.host_edit.setText("bad host")
+        dialog._on_ok()
+        assert dialog.result is None
+        assert not dialog.error_label.isHidden()
+        assert "合法的域名" in dialog.error_label.text()
+
+    def test_empty_host_shows_inline_error(self, qapp):
+        dialog = SourceDialog(None, "添加时间源")
+        dialog.host_edit.setText("   ")
+        dialog._on_ok()
+        assert dialog.result is None
+        assert not dialog.error_label.isHidden()
+
+    def test_duplicate_source_is_rejected_case_insensitively(self, qapp):
+        dialog = SourceDialog(None, "添加时间源", existing={("ntp.aliyun.com", 123)})
+        dialog.host_edit.setText("NTP.ALIYUN.COM")
+        dialog._on_ok()
+        assert dialog.result is None
+        assert "已经在时间源列表中" in dialog.error_label.text()
+
+    def test_valid_host_creates_result(self, qapp):
+        dialog = SourceDialog(None, "添加时间源")
+        dialog.host_edit.setText("  ntp.example.com  ")
+        dialog.port_stepper.setValue(1234)
+        dialog.enabled_switch.setChecked(False)
+        dialog._on_ok()
+        assert dialog.result is not None
+        assert (dialog.result.host, dialog.result.port, dialog.result.enabled) == (
+            "ntp.example.com",
+            1234,
+            False,
+        )
+
+    def test_editing_same_source_keeps_existing_key_allowed(self, qapp):
+        from timeseek.config import SourceConfig
+
+        source = SourceConfig("ntp.aliyun.com", 123, True)
+        dialog = SourceDialog(
+            None, "编辑时间源", source=source, existing={("ntp.aliyun.com", 123)}
+        )
+        assert dialog.host_edit.text() == "ntp.aliyun.com"
+        assert dialog.port_stepper.value() == 123
+        dialog.host_edit.setText("ntp1.aliyun.com")
+        dialog._on_ok()
+        assert dialog.result is not None and dialog.result.host == "ntp1.aliyun.com"
+
+
+GOOD = SourceResult(host="ntp.aliyun.com", port=123, ok=True, offset=0.03, delay=0.02, stratum=2, attempts=1)
+
+
+def make_outcome(*, success=True, best=GOOD, results=None, error=None):
+    if results is None:
+        results = [best] if best is not None else []
+    return SyncOutcome(
+        success=success,
+        best=best if success else None,
+        results=results,
+        rounds_used=1,
+        elapsed=0.42,
+        error=error,
+    )
+
+
+@pytest.fixture
+def ui_app(tmp_path, qapp):
+    application = Application(config_path=tmp_path / "config.json", logs_ready=True)
+    application.qt_app = qapp
+    window = MainWindow(application)
+    application.window = window
+    yield application, window
+    application.scheduler.stop()
+    window._closing = True
+    window._clock_timer.stop()
+    window.hide()
+
+
+class TestMainWindow:
+    def test_initial_state(self, ui_app):
+        application, window = ui_app
+        assert window.status_label.text() == "就绪"
+        assert window.source_tree.topLevelItemCount() == len(application.config.sources)
+        assert window.sync_btn.text() == "立即同步"
+        assert window.sync_btn.isEnabled()
+        badge = "admin" if application.admin else "user"
+        assert window.admin_badge.property("badge") == badge
+        assert window.elevate_btn.isHidden() is application.admin
+        assert "定时同步" in window.schedule_hint.text()
+        assert window.tab_sources_btn.isChecked()
+
+    def test_theme_toggle_updates_window_and_persists(self, ui_app):
+        application, window = ui_app
+        assert window.theme_name == resolve_theme(application.config.theme)
+        application.set_theme("light")
+        window.on_config_changed()
+        assert window.theme_name == "light"
+        assert window.theme["name"] == "light"
+        assert window.theme_btn.text() == "深色"
+        assert current_theme()["name"] == "light"
+
+        window._on_toggle_theme()  # 浅色 → 深色
+        assert application.config.theme == "dark"
+        assert window.theme_name == "dark"
+        assert window.theme_btn.text() == "浅色"
+        assert current_theme()["name"] == "dark"
+
+        window._on_toggle_theme()  # 深色 → 浅色
+        assert application.config.theme == "light"
+        assert window.theme_name == "light"
+
+    def test_theme_switches_follow_current_theme_object(self, ui_app):
+        _application, window = ui_app
+        application = window.app
+        application.set_theme("dark")
+        window.on_config_changed()
+        assert window.sw_minimize._theme is window.theme
+        assert window.status_dot._theme is window.theme
+        application.set_theme("light")
+        window.on_config_changed()
+        assert window.sw_minimize._theme is window.theme
+        assert window.sw_minimize._theme["name"] == "light"
+
+    def test_switch_tab(self, ui_app):
+        _application, window = ui_app
+        window._switch_tab(1)
+        assert window.stack.currentIndex() == 1
+        assert window.tab_settings_btn.isChecked()
+        assert not window.tab_sources_btn.isChecked()
+        window._switch_tab(0)
+        assert window.stack.currentIndex() == 0
+
+    def test_status_levels_update_label_and_dot(self, ui_app):
+        _application, window = ui_app
+        for level in ("busy", "ok", "info", "warn", "error", "idle"):
+            window._set_status("状态文本", level)
+            assert window.status_label.property("level") == level
+            assert window.status_dot._level == level
+
+    def test_sync_started_and_finished_applied(self, ui_app):
+        from timeseek.app import RunResult
+
+        application, window = ui_app
+        window.on_config_changed()
+        window.on_sync_started("manual")
+        assert window.sync_btn.isEnabled() is False
+        assert window.sync_btn.text() == "同步中…"
+        assert "正在同步" in window.status_label.text()
+        assert window.status_label.property("level") == "busy"
+
+        result = RunResult(
+            outcome=make_outcome(),
+            trigger="manual",
+            applied=True,
+            dry_run=False,
+            admin=True,
+            error=None,
+            finished_at=1_700_000_000.0,
+            target_time=1_700_000_000.03,
+        )
+        window.on_sync_finished(result)
+        assert window.sync_btn.isEnabled() is True
+        assert window.sync_btn.text() == "立即同步"
+        assert "时间已校准" in window.status_label.text()
+        assert window.status_label.property("level") == "ok"
+        assert "ntp.aliyun.com" in window.detail_label.text()
+        item = window.source_tree.topLevelItem(0)
+        assert item.text(0) == "ntp.aliyun.com"
+        assert item.text(1).startswith("正常")
+        assert application.scheduler is not None
+
+    def test_sync_finished_failure_updates_tree(self, ui_app):
+        from timeseek.app import RunResult
+
+        _application, window = ui_app
+        failed = SourceResult(host="ntp.aliyun.com", ok=False, error="请求超时", attempts=2)
+        outcome = make_outcome(
+            success=False, best=None, results=[failed], error="经过 2 轮尝试，所有来源失败"
+        )
+        result = RunResult(
+            outcome=outcome,
+            trigger="schedule",
+            applied=False,
+            dry_run=False,
+            admin=False,
+            error=outcome.error,
+            finished_at=1_700_000_000.0,
+        )
+        window.on_sync_finished(result)
+        assert "同步失败" in window.status_label.text()
+        assert window.status_label.property("level") == "error"
+        assert window.source_tree.topLevelItem(0).text(1) == "失败：请求超时"
+        assert window.sync_btn.isEnabled()
+
+    def test_collect_window_error_is_neutral_in_tree(self, ui_app):
+        from timeseek.app import RunResult
+        from timeseek.syncer import COLLECT_WINDOW_ERROR
+
+        _application, window = ui_app
+        skipped = SourceResult(host="ntp.tencent.com", ok=False, error=COLLECT_WINDOW_ERROR, attempts=1)
+        result = RunResult(
+            outcome=make_outcome(results=[GOOD, skipped]),
+            trigger="manual",
+            applied=False,
+            dry_run=True,
+            admin=False,
+            error=None,
+            finished_at=1_700_000_000.0,
+        )
+        window.on_sync_finished(result)
+        assert window.source_tree.topLevelItem(0).text(1).startswith("正常")
+        assert "未等待" in window.source_tree.topLevelItem(1).text(1)
+        assert window.status_label.property("level") == "info"
+        assert window.detail_label.text()
+
+    def test_probe_running_and_finished(self, ui_app):
+        _application, window = ui_app
+        window.set_probe_running(True)
+        assert window.test_btn.isEnabled() is False
+        assert window.test_btn.text() == "测试中…"
+        results = [
+            ProbeResult(host="ntp.aliyun.com", port=123, ok=True, offset=0.01, delay=0.02, stratum=2),
+            ProbeResult(host="ntp.tencent.com", port=123, ok=False, error="请求超时"),
+            ProbeResult(host="ntp.ntsc.ac.cn", port=123, ok=True, offset=0.02, delay=0.03, stratum=3),
+        ]
+        window.on_probe_finished(results)
+        assert window.test_btn.isEnabled() is True
+        assert window.test_btn.text() == "测试全部"
+        assert "2/3 正常" in window.detail_label.text()
+        assert window.source_tree.topLevelItem(0).text(1).startswith("正常")
+        assert window.source_tree.topLevelItem(1).text(1) == "失败：请求超时"
+        assert window.source_tree.topLevelItem(2).text(1).startswith("正常")
+
+    def test_apply_settings_from_widgets(self, ui_app, tmp_path):
+        application, window = ui_app
+        window.step_rounds.setValue(4)
+        window.step_timeout.setValue(1.5)
+        window.step_interval.setValue(15)
+        window.sw_scheduled.setChecked(False)
+        window.sw_dry_run.setChecked(True)
+        window.sw_sync_on_start.setChecked(False)
+        window.sw_minimize.setChecked(False)
+        window.sw_notify.setChecked(False)
+        window._on_apply_settings()
+        assert application.config.rounds == 4
+        assert application.config.timeout == 1.5
+        assert application.config.interval_minutes == 15
+        assert application.config.scheduled_enabled is False
+        assert application.config.dry_run is True
+        assert application.config.sync_on_start is False
+        assert application.config.minimize_to_tray is False
+        assert application.config.notify is False
+        assert application.scheduler.running is False
+        assert "设置已保存并生效" in window.detail_label.text()
+        loaded = ConfigStore(tmp_path / "config.json").load()
+        assert loaded.rounds == 4
+        # 再切回定时同步开启
+        window.sw_scheduled.setChecked(True)
+        window._on_apply_settings()
+        assert application.scheduler.running is True
+        assert "每 15 分钟" in window.schedule_hint.text()
+
+    def test_autostart_busy_and_finished(self, ui_app):
+        application, window = ui_app
+        window.set_autostart_busy(True, True)
+        assert window.sw_autostart.isEnabled() is False
+        assert window.sw_autostart.isChecked() is True
+        assert "正在设置开机自启" in window.autostart_hint.text()
+        window.on_autostart_finished(True, "已启用开机自启")
+        assert window.sw_autostart.isEnabled() is True
+        assert window.autostart_hint.text().startswith("当前状态：")
+        assert window.detail_label.text() == "已启用开机自启"
+        assert window.sw_autostart.isChecked() is bool(application.autostart_enabled)
+
+    def test_toggle_autostart_click_requests_app(self, ui_app, monkeypatch):
+        application, window = ui_app
+        requests: list[bool] = []
+        monkeypatch.setattr(application, "request_set_autostart", lambda enabled: requests.append(enabled) or True)
+        window.sw_autostart.click()
+        assert requests == [not application.autostart_enabled]
+
+    def test_toggle_autostart_rejected_restores_switch(self, ui_app, monkeypatch):
+        application, window = ui_app
+        monkeypatch.setattr(application, "request_set_autostart", lambda enabled: False)
+        before = window.sw_autostart.isChecked()
+        window.sw_autostart.click()
+        assert window.sw_autostart.isChecked() is bool(application.autostart_enabled)
+        assert before is bool(application.autostart_enabled)
+
+    def test_source_selection_enables_buttons(self, ui_app):
+        _application, window = ui_app
+        assert window.btn_edit.isEnabled() is False
+        window.source_tree.setCurrentItem(window.source_tree.topLevelItem(1))
+        window.source_tree.topLevelItem(1).setSelected(True)
+        window._update_source_buttons()
+        assert window.btn_edit.isEnabled() is True
+        assert window.btn_delete.isEnabled() is True
+        assert window.btn_toggle.isEnabled() is True
+
+    def test_open_log_file_creates_and_opens(self, ui_app, monkeypatch, tmp_path):
+        _application, window = ui_app
+        monkeypatch.setenv("APPDATA", str(tmp_path))
+        opened: list[str] = []
+        monkeypatch.setattr(window, "_open_path", lambda path: opened.append(str(path)))
+        window.open_log_file()
+        assert len(opened) == 1
+        assert opened[0].endswith("timeseek.log")
+        assert os.path.exists(opened[0])
+
+    def test_open_data_dir_opens(self, ui_app, monkeypatch, tmp_path):
+        _application, window = ui_app
+        monkeypatch.setenv("APPDATA", str(tmp_path))
+        opened: list[str] = []
+        monkeypatch.setattr(window, "_open_path", lambda path: opened.append(str(path)))
+        window.open_data_dir()
+        assert len(opened) == 1
+        assert opened[0].endswith("TimeSeek")
+        assert os.path.isdir(opened[0])

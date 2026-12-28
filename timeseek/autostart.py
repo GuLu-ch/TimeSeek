@@ -147,9 +147,11 @@ def build_task_xml(
 
 def _run_schtasks(args: Sequence[str], timeout: float = 20.0) -> subprocess.CompletedProcess:
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    command = ["schtasks", *args]
+    log.debug("执行系统命令：%s", subprocess.list2cmdline(command))
     try:
-        return subprocess.run(
-            ["schtasks", *args],
+        result = subprocess.run(
+            command,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=timeout,
@@ -157,18 +159,26 @@ def _run_schtasks(args: Sequence[str], timeout: float = 20.0) -> subprocess.Comp
         )
     except (OSError, subprocess.SubprocessError) as exc:
         log.error("执行 schtasks 失败: %s", exc)
-        return subprocess.CompletedProcess(["schtasks", *args], 1, b"", str(exc).encode("utf-8"))
+        return subprocess.CompletedProcess(command, 1, b"", str(exc).encode("utf-8"))
+    log.debug(
+        "schtasks 退出码 %s；stdout=%r；stderr=%r",
+        result.returncode,
+        _decode_output(result.stdout)[:400],
+        _decode_output(result.stderr)[:400],
+    )
+    return result
 
 
 def _decode_output(data: bytes | str | None) -> str:
+    """解码 schtasks 的输出（Windows 下通常是 UTF-8 或系统 OEM 编码）。"""
     if not data:
         return ""
     if isinstance(data, str):
         return data.strip()
     for encoding in ("utf-8", "mbcs", "gbk"):
         try:
-            return data.decode(encoding, errors="replace").strip()
-        except LookupError:
+            return data.decode(encoding).strip()
+        except (UnicodeDecodeError, LookupError):
             continue
     return data.decode("utf-8", errors="replace").strip()
 
@@ -313,6 +323,12 @@ def apply(enabled: bool, *, allow_elevation: bool = True) -> tuple[bool, str]:
     """
     if os.name != "nt":
         return False, "开机自启仅支持 Windows"
+    log.debug(
+        "开机自启请求：enabled=%s, allow_elevation=%s, admin=%s",
+        enabled,
+        allow_elevation,
+        timeutil.is_admin(),
+    )
 
     if enabled:
         if timeutil.is_admin():
