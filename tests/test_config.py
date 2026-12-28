@@ -258,6 +258,46 @@ class TestFromDict:
         assert cfg.rounds == 3
 
 
+class TestConfigMigration:
+    def test_current_version_is_2(self):
+        assert Config().version == 2
+        assert Config().to_dict()["version"] == 2
+
+    def test_legacy_defaults_are_upgraded(self):
+        cfg = Config.from_dict({"version": 1, "rounds": 2, "timeout": 2.0, "interval_minutes": 30})
+        assert (cfg.rounds, cfg.timeout, cfg.interval_minutes) == (3, 3.0, 120)
+        assert cfg.version == 2
+
+    def test_missing_version_is_treated_as_legacy(self):
+        cfg = Config.from_dict({"rounds": 2, "timeout": 2.0, "interval_minutes": 30})
+        assert (cfg.rounds, cfg.timeout, cfg.interval_minutes) == (3, 3.0, 120)
+
+    def test_custom_values_are_preserved_during_migration(self):
+        cfg = Config.from_dict({"version": 1, "rounds": 5, "timeout": 5.0, "interval_minutes": 15})
+        assert (cfg.rounds, cfg.timeout, cfg.interval_minutes) == (5, 5.0, 15)
+        assert cfg.version == 2
+
+    def test_current_version_defaults_are_not_touched(self):
+        cfg = Config.from_dict({"version": 2, "rounds": 2, "timeout": 2.0, "interval_minutes": 30})
+        assert (cfg.rounds, cfg.timeout, cfg.interval_minutes) == (2, 2.0, 30)
+
+    def test_migrated_config_is_saved_with_new_version(self, tmp_path):
+        import json
+
+        path = tmp_path / "config.json"
+        path.write_text(
+            json.dumps({"version": 1, "rounds": 2, "timeout": 2.0, "interval_minutes": 30}),
+            encoding="utf-8",
+        )
+        store = ConfigStore(path)
+        cfg = store.load()
+        assert (cfg.rounds, cfg.timeout, cfg.interval_minutes) == (3, 3.0, 120)
+        store.save(cfg)
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        assert saved["version"] == 2
+        assert (saved["rounds"], saved["timeout"], saved["interval_minutes"]) == (3, 3.0, 120)
+
+
 class TestDedupeSources:
     def test_dedupe_preserves_order_and_filters_invalid(self):
         sources = [

@@ -16,7 +16,9 @@ from . import paths
 
 log = logging.getLogger(__name__)
 
-CONFIG_VERSION = 1
+CONFIG_VERSION = 2
+# 旧版本（version < 2）的默认值，读取旧配置时若某项仍等于旧默认值则升级为新默认值
+_LEGACY_DEFAULTS_V1 = {"rounds": 2, "timeout": 2.0, "interval_minutes": 30}
 
 # 校验边界
 ROUNDS_MIN, ROUNDS_MAX = 1, 10
@@ -90,6 +92,22 @@ def normalize_daily_times(values: Any, *, limit: int = MAX_DAILY_TIMES) -> list[
 
 def normalize_schedule_mode(value: Any) -> str:
     return value if value in SCHEDULE_MODES else "interval"
+
+
+def _migrate_config(data: dict[str, Any]) -> dict[str, Any]:
+    """把旧版本配置迁移到当前版本（只升级仍为旧默认值的项，保留用户自定义值）。"""
+    raw_version = data.get("version", 1)
+    version = raw_version if isinstance(raw_version, int) and not isinstance(raw_version, bool) else 1
+    if version >= CONFIG_VERSION:
+        return data
+    migrated = dict(data)
+    for key, old_default in _LEGACY_DEFAULTS_V1.items():
+        value = migrated.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value == old_default:
+            migrated[key] = getattr(Config, key)
+    migrated["version"] = CONFIG_VERSION
+    log.info("配置已从版本 %s 迁移到 %s（仅旧默认值被升级）", version, CONFIG_VERSION)
+    return migrated
 
 
 @dataclass
@@ -184,6 +202,7 @@ class Config:
         default = cls()
         if not isinstance(data, dict):
             return default
+        data = _migrate_config(data)
         sources_raw = data.get("sources")
         sources = default_sources()
         if isinstance(sources_raw, list):
