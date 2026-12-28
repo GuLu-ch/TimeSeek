@@ -354,9 +354,8 @@ QPushButton[variant="stepper"]:disabled { color: $text_disabled; background: tra
 
 QLineEdit { background: $input_bg; border: 1px solid $input_border; border-radius: 8px; padding: 7px 10px; color: $input_text; selection-background-color: $selection_bg; selection-color: $selection_text; }
 QLineEdit:focus { border: 1px solid $input_focus_border; background: $input_focus_bg; }
-QTimeEdit, QSpinBox { background: $input_bg; border: 1px solid $input_border; border-radius: 7px; padding: 3px 6px; color: $input_text; selection-background-color: $selection_bg; selection-color: $selection_text; }
-QTimeEdit:focus, QSpinBox:focus { border-color: $input_focus_border; }
-QTimeEdit { font-family: "Segoe UI"; font-size: 15px; font-weight: 600; }
+QAbstractSpinBox[variant="bare"] { background: transparent; border: none; padding: 0; color: $stepper_value_text; selection-background-color: $selection_bg; selection-color: $selection_text; font-size: 14px; font-weight: 600; }
+QAbstractSpinBox[variant="bare"]:focus { border: none; background: transparent; }
 QPushButton[variant="nav"] { color: $text_secondary; text-align: left; padding: 0 12px; border: 1px solid $card_border; background: $card_bg; }
 QPushButton[variant="nav"]:hover { background: $tree_hover_bg; }
 QPushButton[variant="compact"] { color: $text_secondary; border: none; background: transparent; padding: 0 8px; }

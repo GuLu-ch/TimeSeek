@@ -543,7 +543,7 @@ class TestCommandsAndStatus:
         app._handle_event("cmd", "open_log", None)
         app._handle_event("cmd", "open_data_dir", None)
         assert len(calls) == 2
-        assert calls[0].endswith("timeseek.log")
+        assert "timeseek-" in calls[0] and calls[0].endswith(".log")
         assert calls[1].endswith("TimeSeek")
 
 
@@ -732,7 +732,9 @@ class TestDetailedLogging:
 
     def test_sync_failure_details_are_logged(self, tmp_path, monkeypatch):
         monkeypatch.setenv("APPDATA", str(tmp_path))
-        log_path = tmp_path / "TimeSeek" / "logs" / "timeseek.log"
+        from timeseek import paths
+
+        log_path = paths.log_file()
         application = Application(config_path=tmp_path / "config.json", logs_ready=False)
         failed = SourceResult(
             host="ntp.aliyun.com", ok=False, error="请求超时", attempts=2

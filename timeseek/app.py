@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from . import APP_DESCRIPTION, APP_NAME, APP_TITLE, __version__, autostart, paths
@@ -505,6 +506,8 @@ class Application:
     def _sync_scheduler_state(self, *, reset_timer: bool = False) -> None:
         if self.config.scheduled_enabled and not self._quitting:
             self.scheduler.set_interval(self.config.interval_minutes)
+            daily = self.config.daily_times if self.config.schedule_mode == "daily" else None
+            self.scheduler.set_daily_times(daily)
             if not self.scheduler.running:
                 self.scheduler.start()
             elif reset_timer:
@@ -523,6 +526,8 @@ class Application:
         minimize_to_tray: bool,
         notify: bool,
         dry_run: bool = False,
+        schedule_mode: str = "interval",
+        daily_times: list[str] | None = None,
     ) -> bool:
         """应用「设置」页的全部选项并保存。"""
         cfg = self.config.copy()
@@ -530,6 +535,8 @@ class Application:
         cfg.timeout = float(timeout)
         cfg.interval_minutes = interval_minutes
         cfg.scheduled_enabled = bool(scheduled_enabled)
+        cfg.schedule_mode = schedule_mode
+        cfg.daily_times = list(daily_times or [])
         cfg.sync_on_start = bool(sync_on_start)
         cfg.minimize_to_tray = bool(minimize_to_tray)
         cfg.notify = bool(notify)
@@ -539,12 +546,12 @@ class Application:
         saved = self._save_config()
         self._sync_scheduler_state(reset_timer=True)
         log.info(
-            "设置已应用：最多 %d 轮；单次超时 %g 秒；定时同步 %s（间隔 %d 分钟）；"
+            "设置已应用：最多 %d 轮；单次超时 %g 秒；自动同步 %s（%s）；"
             "启动同步 %s；关闭到托盘 %s；系统通知 %s；模拟模式 %s",
             cfg.rounds,
             cfg.timeout,
             "开启" if cfg.scheduled_enabled else "关闭",
-            cfg.interval_minutes,
+            self.schedule_description(),
             "开启" if cfg.sync_on_start else "关闭",
             "开启" if cfg.minimize_to_tray else "关闭",
             "开启" if cfg.notify else "关闭",
@@ -552,6 +559,28 @@ class Application:
         )
         self._after_config_changed()
         return saved
+
+    def schedule_description(self) -> str:
+        """当前自动同步模式的可读描述（每 N 分钟 / 每天 HH:MM…）。"""
+        cfg = self.config
+        if cfg.schedule_mode == "daily" and cfg.daily_times:
+            return "每天 " + "、".join(cfg.daily_times)
+        return f"每 {cfg.interval_minutes} 分钟"
+
+    def next_automatic_sync_text(self) -> str | None:
+        """主页提示用的「下次自动同步」文字；自动同步关闭时返回 None。"""
+        cfg = self.config
+        if not cfg.scheduled_enabled:
+            return None
+        if cfg.schedule_mode == "daily" and cfg.daily_times:
+            from .scheduler import next_daily_time
+
+            upcoming = next_daily_time(cfg.daily_times)
+            days = (upcoming.date() - datetime.now().date()).days
+            when = "今天" if days == 0 else ("明天" if days == 1 else f"{days} 天后")
+            return f"{when} {upcoming:%H:%M}"
+        minutes = max(1, round(self.scheduler.next_run_in() / 60.0))
+        return f"约 {minutes} 分钟后"
 
     def set_dry_run(self, enabled: bool) -> None:
         cfg = self.config.copy()
@@ -595,13 +624,15 @@ class Application:
         self._after_config_changed()
 
     def set_interval(self, minutes: int) -> None:
+        """切换为「按间隔」模式并设置间隔（分钟）。"""
         cfg = self.config.copy()
         cfg.interval_minutes = minutes
+        cfg.schedule_mode = "interval"
         cfg.normalize()
         self.config = cfg
         self._save_config()
         self._sync_scheduler_state(reset_timer=True)
-        log.info("定时同步间隔已设为 %d 分钟", cfg.interval_minutes)
+        log.info("自动同步已切换为按间隔：%d 分钟", cfg.interval_minutes)
         self._after_config_changed()
 
     def set_theme(self, theme: str) -> None:

@@ -10,7 +10,8 @@ import pytest
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtCore import QTime  # noqa: E402
+from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
 from timeseek import paths  # noqa: E402
 from timeseek import APP_NAME  # noqa: E402
@@ -254,7 +255,7 @@ class TestMainWindow:
         badge = "admin" if application.admin else "user"
         assert window.admin_badge.property("badge") == badge
         assert window.elevate_btn.isHidden() is application.admin
-        assert "定时同步" in window.schedule_hint.text()
+        assert "自动同步" in window.schedule_hint.text()
         assert window.stack.currentIndex() == 0
         assert window.settings_btn.isHidden() is False
         assert window.back_btn.isHidden() is True
@@ -314,27 +315,93 @@ class TestMainWindow:
         assert window.stack.currentIndex() == 1
         assert window.sw_scheduled.hasFocus() or window.sw_scheduled.isEnabled()
 
-    def test_schedule_mode_switch_and_daily_preview(self, ui_app):
+    def test_schedule_modes_are_exclusive(self, ui_app):
         application, window = ui_app
         window._switch_tab(1)
         assert window.interval_btn.isChecked()
         assert window.schedule_fields.currentIndex() == 0
-        window.step_interval.setValue(45)
+        assert application.config.schedule_mode == "interval"
+        window.step_interval.editor.setValue(45)
         window.daily_btn.click()
         assert window.daily_btn.isChecked()
         assert not window.interval_btn.isChecked()
         assert window.schedule_fields.currentIndex() == 1
-        assert window.time_edit.time().toString("HH:mm") == "09:00"
-        assert "预览" in window.schedule_note.text()
-        # 每天定时目前仅为界面预览：不允许应用，也不会改动配置
-        assert window.apply_btn.isEnabled() is False
-        window._on_apply_settings()
-        assert application.config.interval_minutes != 45
-        window.interval_btn.click()
+        assert window.time_field.editor.time().toString("HH:mm") == "09:00"
         assert window.apply_btn.isEnabled() is True
+
+    def test_daily_times_add_remove_and_apply(self, ui_app, tmp_path):
+        application, window = ui_app
+        window._switch_tab(1)
+        window.daily_btn.click()
+        assert window.daily_empty_hint.isHidden() is False
+        assert window.daily_rows.count() == 0
+        window.time_field.editor.setTime(QTime(9, 30))
+        window.add_time_btn.click()
+        window.time_field.editor.setTime(QTime(7, 0))
+        window.add_time_btn.click()
+        window.time_field.editor.setTime(QTime(9, 30))
+        window.add_time_btn.click()  # 重复时刻不添加
+        assert window._daily_times == ["07:00", "09:30"]
+        assert window.daily_rows.count() == 2
+        assert window.daily_empty_hint.isHidden() is True
+        assert "已在列表中" in window.settings_feedback.text()
+        # 删除第一个（07:00）
+        first_row = window.daily_rows.itemAt(0).widget()
+        first_row.findChild(QPushButton).click()
+        assert window._daily_times == ["09:30"]
+        # 应用：按间隔与每天定时互斥，选中每天定时后配置切换为 daily
+        window.step_interval.editor.setValue(45)
+        window._on_apply_settings()
+        assert application.config.schedule_mode == "daily"
+        assert application.config.daily_times == ["09:30"]
+        assert application.config.interval_minutes == 45  # 间隔值保留，但不生效
+        assert application.scheduler.daily_times == ["09:30"]
+        assert application.scheduler.running is True
+        loaded = ConfigStore(tmp_path / "config.json").load()
+        assert loaded.schedule_mode == "daily"
+        # 主页提示显示下一次时刻而不是「每 N 分钟」
+        assert "下次自动同步" in window.schedule_hint.text()
+        assert "09:30" in window.schedule_hint.text()
+        assert "分钟" not in window.schedule_hint.text()
+        # 切回按间隔：daily_times 保留但不再生效
+        window.interval_btn.click()
+        window._on_apply_settings()
+        assert application.config.schedule_mode == "interval"
+        assert application.scheduler.daily_times is None
+        assert f"每 45 分钟" in window.schedule_hint.text()
+
+    def test_daily_mode_without_times_cannot_apply(self, ui_app):
+        application, window = ui_app
+        window._switch_tab(1)
+        window.daily_btn.click()
+        window._on_apply_settings()
+        assert application.config.schedule_mode == "interval"
+        assert "至少一个" in window.settings_feedback.text()
+
+    def test_daily_times_loaded_from_config(self, ui_app):
+        application, window = ui_app
+        application.apply_settings(
+            rounds=3, timeout=3.0, interval_minutes=120, scheduled_enabled=True,
+            sync_on_start=True, minimize_to_tray=True, notify=True,
+            schedule_mode="daily", daily_times=["08:00", "20:00"],
+        )
+        window.on_config_changed()
+        assert window.daily_btn.isChecked()
+        assert window._daily_times == ["08:00", "20:00"]
+        assert window.daily_rows.count() == 2
+        assert application.schedule_description() == "每天 08:00、20:00"
+
+    def test_schedule_disabled_disables_controls(self, ui_app):
+        application, window = ui_app
+        window._switch_tab(1)
         window.sw_scheduled.setChecked(False)
         assert window.schedule_controls.isEnabled() is False
         assert "已关闭" in window.schedule_note.text()
+        # 未应用前主页仍显示已生效的配置；应用后主页提示变为已关闭
+        assert "下次自动同步" in window.schedule_hint.text()
+        window._on_apply_settings()
+        assert application.config.scheduled_enabled is False
+        assert window.schedule_hint.text() == "自动同步已关闭"
         window.sw_scheduled.setChecked(True)
         assert window.schedule_controls.isEnabled() is True
 
@@ -449,7 +516,7 @@ class TestMainWindow:
         application, window = ui_app
         window.step_rounds.setValue(4)
         window.step_timeout.setValue(1.5)
-        window.step_interval.setValue(15)
+        window.step_interval.editor.setValue(15)
         window.sw_scheduled.setChecked(False)
         window.sw_dry_run.setChecked(True)
         window.sw_sync_on_start.setChecked(False)
@@ -479,16 +546,16 @@ class TestMainWindow:
         window._switch_tab(1)
         window.step_rounds.setValue(7)
         window.sw_notify.setChecked(False)
-        window.step_interval.setValue(20)  # 尚未应用
+        window.step_interval.editor.setValue(20)  # 尚未应用
         application.set_theme("dark")  # 触发 on_config_changed
         window.on_config_changed()
         assert window.step_rounds.value() == 7
         assert window.sw_notify.isChecked() is False
-        assert window.step_interval.value() == 20
+        assert window.step_interval.editor.value() == 20
         # 托盘修改间隔时同步到界面
         application.set_interval(60)
         window.on_config_changed()
-        assert window.step_interval.value() == 60
+        assert window.step_interval.editor.value() == 60
 
     def test_autostart_busy_and_finished(self, ui_app):
         application, window = ui_app
@@ -534,7 +601,7 @@ class TestMainWindow:
         monkeypatch.setattr(window, "_open_path", lambda path: opened.append(str(path)))
         window.open_log_file()
         assert len(opened) == 1
-        assert opened[0].endswith("timeseek.log")
+        assert "timeseek-" in opened[0] and opened[0].endswith(".log")
         assert os.path.exists(opened[0])
 
     def test_open_data_dir_opens(self, ui_app, monkeypatch, tmp_path):

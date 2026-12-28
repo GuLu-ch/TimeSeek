@@ -25,8 +25,16 @@ def log_dir() -> Path:
     return data_dir() / "logs"
 
 
-def log_file() -> Path:
+def log_file_base() -> Path:
+    """按天分文件日志的基础路径 ``timeseek.log``（实际文件为 ``timeseek-YYYY-MM-DD.log``）。"""
     return log_dir() / "timeseek.log"
+
+
+def log_file(day=None) -> Path:
+    """返回某一天（默认今天）的日志文件路径。"""
+    from .logging_setup import daily_log_path
+
+    return daily_log_path(log_file_base(), day)
 
 
 def resource_path(*parts: str) -> Path:

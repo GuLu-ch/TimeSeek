@@ -5,22 +5,29 @@ from __future__ import annotations
 import json
 import logging
 import sys
+from datetime import date, timedelta
 
 import pytest
 
 from timeseek import paths
 from timeseek.config import (
     DEFAULT_SOURCES,
+    MAX_DAILY_TIMES,
     Config,
     ConfigStore,
     SourceConfig,
     dedupe_sources,
     normalize_host,
+    normalize_daily_time,
+    normalize_schedule_mode,
 )
 from timeseek.logging_setup import (
-    FILE_LOG_BACKUPS,
-    FILE_LOG_MAX_BYTES,
+    LOG_KEEP_DAYS,
     ROOT_LOGGER_NAME,
+    DailyFileHandler,
+    cleanup_old_logs,
+    daily_log_path,
+    parse_daily_log_date,
     setup_logging,
 )
 
@@ -30,9 +37,11 @@ class TestDefaults:
         cfg = Config()
         assert len(cfg.sources) == len(DEFAULT_SOURCES)
         assert all(s.enabled for s in cfg.sources)
-        assert cfg.rounds == 2
-        assert cfg.timeout == 2.0
-        assert cfg.interval_minutes == 30
+        assert cfg.rounds == 3
+        assert cfg.timeout == 3.0
+        assert cfg.interval_minutes == 120
+        assert cfg.schedule_mode == "interval"
+        assert cfg.daily_times == []
         assert cfg.scheduled_enabled is True
         assert cfg.sync_on_start is True
         assert cfg.minimize_to_tray is True
@@ -96,12 +105,12 @@ class TestFromDict:
     def test_missing_fields_use_defaults(self):
         cfg = Config.from_dict({})
         assert len(cfg.sources) == len(DEFAULT_SOURCES)
-        assert cfg.rounds == 2
-        assert cfg.timeout == 2.0
+        assert cfg.rounds == 3
+        assert cfg.timeout == 3.0
 
     def test_non_dict_returns_default(self):
-        assert Config.from_dict("oops").rounds == 2
-        assert Config.from_dict(None).timeout == 2.0
+        assert Config.from_dict("oops").rounds == 3
+        assert Config.from_dict(None).timeout == 3.0
 
     def test_values_are_clamped(self):
         cfg = Config.from_dict(
@@ -134,15 +143,33 @@ class TestFromDict:
                 "theme": "neon",
             }
         )
-        assert cfg.rounds == 2
-        assert cfg.timeout == 2.0
-        assert cfg.interval_minutes == 30
+        assert cfg.rounds == 3
+        assert cfg.timeout == 3.0
+        assert cfg.interval_minutes == 120
         assert cfg.scheduled_enabled is True
         assert cfg.sync_on_start is True
         assert cfg.minimize_to_tray is True
         assert cfg.notify is False
         assert cfg.dry_run is True
         assert cfg.theme == "auto"
+        assert cfg.schedule_mode == "interval"
+        assert cfg.daily_times == []
+
+    def test_daily_schedule_is_normalized(self):
+        cfg = Config.from_dict(
+            {"schedule_mode": "daily", "daily_times": ["9:00", "18:30", "09:00", "bad", "", None, "25:00"]}
+        )
+        assert cfg.schedule_mode == "daily"
+        assert cfg.daily_times == ["09:00", "18:30"]
+        assert Config.from_dict({"schedule_mode": "weekly"}).schedule_mode == "interval"
+        assert Config.from_dict({"schedule_mode": "daily", "daily_times": []}).schedule_mode == "interval"
+        assert Config.from_dict({"daily_times": "09:00"}).daily_times == []
+        many = [f"{h:02d}:00" for h in range(24)]
+        assert len(Config.from_dict({"daily_times": many}).daily_times) == MAX_DAILY_TIMES
+        assert normalize_daily_time(" 7:05 ") == "07:05"
+        assert normalize_daily_time("7.05") is None
+        assert normalize_schedule_mode("daily") == "daily"
+        assert normalize_schedule_mode(None) == "interval"
 
     @pytest.mark.parametrize(
         ("raw", "expected"),
@@ -163,13 +190,13 @@ class TestFromDict:
         assert cfg.theme == expected
 
     def test_nan_and_inf_timeout_fall_back(self):
-        assert Config.from_dict({"timeout": float("nan")}).timeout == 2.0
-        assert Config.from_dict({"timeout": float("inf")}).timeout == 2.0
+        assert Config.from_dict({"timeout": float("nan")}).timeout == 3.0
+        assert Config.from_dict({"timeout": float("inf")}).timeout == 3.0
 
     def test_bool_is_not_accepted_as_int(self):
         cfg = Config.from_dict({"rounds": True, "interval_minutes": False})
-        assert cfg.rounds == 2
-        assert cfg.interval_minutes == 30
+        assert cfg.rounds == 3
+        assert cfg.interval_minutes == 120
 
     def test_explicit_empty_sources_are_respected(self):
         cfg = Config.from_dict({"sources": []})
@@ -212,6 +239,8 @@ class TestFromDict:
                 "timeout": 1.5,
                 "interval_minutes": 15,
                 "scheduled_enabled": False,
+                "schedule_mode": "daily",
+                "daily_times": ["18:30", "09:00"],
                 "sync_on_start": False,
                 "minimize_to_tray": False,
                 "notify": False,
@@ -226,7 +255,7 @@ class TestFromDict:
         clone.sources[0].enabled = False
         clone.rounds = 9
         assert cfg.sources[0].enabled is True
-        assert cfg.rounds == 2
+        assert cfg.rounds == 3
 
 
 class TestDedupeSources:
@@ -252,10 +281,10 @@ class TestConfigStore:
         path = tmp_path / "nested" / "config.json"
         store = ConfigStore(path)
         cfg = store.load()
-        assert cfg.rounds == 2
+        assert cfg.rounds == 3
         assert path.exists()
         data = json.loads(path.read_text(encoding="utf-8"))
-        assert data["rounds"] == 2
+        assert data["rounds"] == 3
         assert len(data["sources"]) == len(DEFAULT_SOURCES)
 
     def test_save_load_roundtrip(self, tmp_path):
@@ -287,7 +316,7 @@ class TestConfigStore:
         path.write_text("{not valid json", encoding="utf-8")
         store = ConfigStore(path)
         cfg = store.load()
-        assert cfg.rounds == 2
+        assert cfg.rounds == 3
         # 损坏的文件不应被静默覆盖
         assert path.read_text(encoding="utf-8") == "{not valid json"
 
@@ -311,7 +340,9 @@ class TestPaths:
         monkeypatch.setenv("APPDATA", str(tmp_path))
         assert paths.data_dir() == tmp_path / "TimeSeek"
         assert paths.config_path() == tmp_path / "TimeSeek" / "config.json"
-        assert paths.log_file() == tmp_path / "TimeSeek" / "logs" / "timeseek.log"
+        assert paths.log_file_base() == tmp_path / "TimeSeek" / "logs" / "timeseek.log"
+        today = date.today()
+        assert paths.log_file() == tmp_path / "TimeSeek" / "logs" / f"timeseek-{today:%Y-%m-%d}.log"
 
     def test_resource_path_in_source_tree(self):
         path = paths.resource_path("assets", "icon.ico")
@@ -364,12 +395,73 @@ class TestLogging:
 
         assert re.search(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} \[DEBUG", text)
 
-    def test_rotation_limits(self, tmp_path):
-        logger = setup_logging(tmp_path / "timeseek.log")
-        file_handlers = [h for h in logger.handlers if hasattr(h, "maxBytes")]
-        assert len(file_handlers) == 1
-        assert file_handlers[0].maxBytes == FILE_LOG_MAX_BYTES == 1024 * 1024
-        assert file_handlers[0].backupCount == FILE_LOG_BACKUPS == 3
+    def test_daily_handler_writes_dated_file(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("APPDATA", str(tmp_path))
+        logger = setup_logging()
+        logger.info("daily line")
+        today = date.today()
+        expected = tmp_path / "TimeSeek" / "logs" / f"timeseek-{today:%Y-%m-%d}.log"
+        assert expected.exists()
+        assert "daily line" in expected.read_text(encoding="utf-8")
+        handler = next(h for h in logger.handlers if isinstance(h, DailyFileHandler))
+        assert handler.current_path == expected
+        assert len([h for h in setup_logging().handlers if isinstance(h, DailyFileHandler)]) == 1
+
+    def test_daily_handler_rolls_over_at_midnight(self, tmp_path):
+        import timeseek.logging_setup as module
+
+        handler = DailyFileHandler(tmp_path / "timeseek.log")
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        original = module.date
+        try:
+            module.date = type("FakeDate", (), {"today": staticmethod(lambda: original(2026, 12, 28))})
+            handler.emit(logging.LogRecord("t", logging.INFO, "", 0, "day1", None, None))
+            module.date = type("FakeDate", (), {"today": staticmethod(lambda: original(2026, 12, 29))})
+            handler.emit(logging.LogRecord("t", logging.INFO, "", 0, "day2", None, None))
+        finally:
+            module.date = original
+            handler.close()
+        assert (tmp_path / "timeseek-2026-12-28.log").read_text(encoding="utf-8").strip() == "day1"
+        assert (tmp_path / "timeseek-2026-12-29.log").read_text(encoding="utf-8").strip() == "day2"
+
+    def test_daily_log_path_and_parse(self, tmp_path):
+        base = tmp_path / "timeseek.log"
+        path = daily_log_path(base, date(2026, 12, 28))
+        assert path.name == "timeseek-2026-12-28.log"
+        assert parse_daily_log_date(path) == date(2026, 12, 28)
+        assert parse_daily_log_date(tmp_path / "timeseek.log") is None
+        assert parse_daily_log_date(tmp_path / "timeseek-2026-13-40.log") is None
+
+    def test_cleanup_keeps_last_30_days(self, tmp_path):
+        today = date(2026, 12, 28)
+        keep = daily_log_path(tmp_path / "timeseek.log", today)
+        keep.write_text("keep", encoding="utf-8")
+        oldest_kept = daily_log_path(tmp_path / "timeseek.log", today - timedelta(days=29))
+        oldest_kept.write_text("keep", encoding="utf-8")
+        too_old = daily_log_path(tmp_path / "timeseek.log", today - timedelta(days=30))
+        too_old.write_text("old", encoding="utf-8")
+        unrelated = tmp_path / "timeseek.log"
+        unrelated.write_text("other", encoding="utf-8")
+        removed = cleanup_old_logs(tmp_path, today=today)
+        assert removed == [too_old]
+        assert keep.exists() and oldest_kept.exists() and unrelated.exists()
+        assert LOG_KEEP_DAYS == 30
+
+    def test_setup_logging_cleans_old_daily_logs(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("APPDATA", str(tmp_path))
+        logs = tmp_path / "TimeSeek" / "logs"
+        logs.mkdir(parents=True)
+        stale = daily_log_path(logs / "timeseek.log", date.today() - timedelta(days=40))
+        stale.write_text("stale", encoding="utf-8")
+        setup_logging()
+        assert not stale.exists()
+
+    def test_fixed_path_mode_writes_single_file(self, tmp_path):
+        log_path = tmp_path / "custom.log"
+        logger = setup_logging(log_path)
+        logger.info("fixed")
+        assert "fixed" in log_path.read_text(encoding="utf-8")
+        assert list(tmp_path.iterdir()) == [log_path]
 
     def test_console_handler_is_optional(self, tmp_path):
         def managed_handlers():
@@ -382,9 +474,7 @@ class TestLogging:
 
         handlers = managed_handlers()
         assert len(handlers) == 1
-        assert isinstance(handlers[0], logging.FileHandler)
-        assert isinstance(handlers[0], logging.StreamHandler)  # FileHandler 是 StreamHandler 的子类
-        assert not [h for h in handlers if type(h) is logging.StreamHandler]
+        assert isinstance(handlers[0], DailyFileHandler)
 
         console_logger = setup_logging(tmp_path / "timeseek.log", console=True)
         streams = [
@@ -392,7 +482,7 @@ class TestLogging:
             for h in console_logger.handlers
             if getattr(h, "_timeseek_managed", False)
             and isinstance(h, logging.StreamHandler)
-            and not hasattr(h, "maxBytes")
+            and not isinstance(h, DailyFileHandler)
         ]
         assert len(streams) == 1
         assert streams[0].level == logging.INFO

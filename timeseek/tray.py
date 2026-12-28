@@ -22,8 +22,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-INTERVAL_PRESETS = (15, 30, 60, 120)
-
 
 def _style_popup(menu: QMenu) -> None:
     """让弹出菜单使用圆角半透明外观（样式由全局 QSS 提供）。"""
@@ -42,10 +40,7 @@ class TrayIcon:
         self._menu: QMenu | None = None
         self._started = False
         self._error: str | None = None
-        self._status_action: QAction | None = None
         self._autostart_action: QAction | None = None
-        self._scheduled_action: QAction | None = None
-        self._interval_actions: dict[int, QAction] = {}
         self._icons: dict[QAction, str] = {}
 
     @property
@@ -80,7 +75,7 @@ class TrayIcon:
             self._started = True
             self._error = None
             self.update()
-            log.info("系统托盘图标已启动（右键菜单：同步/测试/开机自启/定时同步/查看日志等）")
+            log.info("系统托盘图标已启动（右键菜单：立即同步 / 打开主窗口 / 开机自启 / 退出）")
             return True
         except Exception as exc:  # noqa: BLE001 - 托盘失败时降级为仅窗口模式
             self._tray = None
@@ -102,51 +97,23 @@ class TrayIcon:
         self._tray = None
         self._menu = None
         self._icons.clear()
-        self._interval_actions.clear()
 
     def _build_menu(self) -> QMenu:
         menu = QMenu()
         menu.setObjectName('tray')
         _style_popup(menu)
-        self._status_action = menu.addAction(APP_NAME)
-        self._status_action.setEnabled(False)
-        menu.addSeparator()
-        self._sync_action = self._add_command(menu, '立即同步', 'sync', 'tray', bold=True)
+        self._sync_action = self._add_command(menu, '立即同步', 'sync', 'tray')
         self._icons[self._sync_action] = 'sync'
         self._icons[self._add_command(menu, '打开主窗口', 'show_window')] = 'window'
         menu.addSeparator()
-
-        self._scheduled_action = self._add_command(menu, '自动同步', 'toggle_scheduled')
-        self._scheduled_action.setCheckable(True)
-        schedule = menu.addMenu('同步计划')
-        _style_popup(schedule)
-        self._icons[schedule.menuAction()] = 'clock'
-        for minutes in INTERVAL_PRESETS:
-            action = self._add_command(schedule, f'每 {minutes} 分钟', 'set_interval', minutes)
-            action.setCheckable(True)
-            self._interval_actions[minutes] = action
-        schedule.addSeparator()
-        schedule.addAction('自定义计划…', self._open_schedule)
         self._autostart_action = self._add_command(menu, '开机自启', 'toggle_autostart')
         self._autostart_action.setCheckable(True)
+        self._icons[self._autostart_action] = 'calendar'
         menu.addSeparator()
-        tools = menu.addMenu('工具')
-        _style_popup(tools)
-        self._icons[tools.menuAction()] = 'more'
-        self._add_command(tools, '测试全部时间源', 'probe')
-        self._add_command(tools, '查看日志', 'open_log')
-        self._add_command(tools, '打开数据目录', 'open_data_dir')
         self._icons[self._add_command(menu, '退出', 'quit')] = 'exit'
         menu.aboutToShow.connect(self._refresh_menu)
         self._refresh_menu()
         return menu
-
-    def _open_schedule(self) -> None:
-        # 菜单回调运行在 Qt 主线程：先切到设置页的自动同步区域，再显示主窗口
-        window = self._app.window
-        if window is not None:
-            window.open_schedule()
-        self._enqueue('show_window')
 
     def _refresh_menu(self) -> None:
         app = self._app
@@ -155,23 +122,7 @@ class TrayIcon:
             action.setIcon(symbol(name, theme['text_secondary']))
         self._sync_action.setEnabled(not app.syncing)
         self._sync_action.setText('同步中…' if app.syncing else '立即同步')
-        if app.syncing:
-            summary = '正在同步'
-        elif app.last_result is None:
-            summary = '尚未同步'
-        elif not app.last_result.outcome.success:
-            summary = '同步失败'
-        elif app.last_result.applied:
-            summary = '时间已校准'
-        else:
-            summary = '仅检测' if app.last_result.dry_run else '未校准'
-        self._status_action.setText(f'{APP_NAME}   ·   {summary}')
         self._autostart_action.setChecked(app.autostart_enabled)
-        self._scheduled_action.setChecked(app.config.scheduled_enabled)
-        minutes = app.config.interval_minutes
-        self._scheduled_action.setText(f'自动同步    每 {minutes} 分钟' if app.config.scheduled_enabled else '自动同步')
-        for value, action in self._interval_actions.items():
-            action.setChecked(value == minutes)
 
     # ------------------------------------------------------------------
     # 更新与通知

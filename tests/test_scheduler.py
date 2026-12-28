@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import threading
 import time
+from datetime import datetime, timedelta
 
 import pytest
 
-from timeseek.scheduler import SyncScheduler
+from timeseek.scheduler import SyncScheduler, next_daily_time, seconds_until_next_daily
 
 
 def minutes(seconds: float) -> float:
@@ -219,6 +220,56 @@ class TestTimingControl:
             assert scheduler.running
             assert time.monotonic() - started < 0.5
             assert scheduler.next_run_in() > 3599.0
+        finally:
+            scheduler.stop()
+
+
+class TestDailySchedule:
+    """「每天定时」模式：按 HH:MM 列表计算下一次触发。"""
+
+    def test_next_daily_time_picks_upcoming_today(self):
+        now = datetime(2026, 12, 28, 8, 30)
+        assert next_daily_time(["09:00", "18:30"], now) == datetime(2026, 12, 28, 9, 0)
+        assert seconds_until_next_daily(["09:00"], now) == 1800.0
+
+    def test_next_daily_time_rolls_to_tomorrow(self):
+        now = datetime(2026, 12, 28, 9, 0, 1)
+        upcoming = next_daily_time(["09:00", "18:30"], now)
+        assert upcoming == datetime(2026, 12, 28, 18, 30)
+        assert next_daily_time(["09:00"], now) == datetime(2026, 12, 29, 9, 0)
+        assert next_daily_time(["09:00"], datetime(2026, 12, 28, 9, 0)) == datetime(2026, 12, 29, 9, 0)
+
+    def test_invalid_or_empty_times_fallback(self):
+        now = datetime(2026, 12, 28, 9, 0)
+        assert next_daily_time(["bad"], now) == now + timedelta(days=1)
+        assert next_daily_time([], now) == now + timedelta(days=1)
+
+    def test_set_daily_times_switches_mode(self):
+        scheduler = SyncScheduler(lambda: None, 60)
+        assert scheduler.daily_times is None
+        scheduler.set_daily_times(["08:00", "bad", "07:30", "07:30"])
+        assert scheduler.daily_times == ["07:30", "08:00"]
+        scheduler.set_daily_times([])
+        assert scheduler.daily_times is None
+
+    def test_daily_mode_next_run_in(self):
+        now = datetime.now()
+        target = (now + timedelta(minutes=5)).replace(second=0, microsecond=0)
+        scheduler = SyncScheduler(lambda: None, 60, clock=lambda: 0.0)
+        scheduler.set_daily_times([target.strftime("%H:%M")])
+        assert 0 < scheduler.next_run_in() <= 3600
+
+    def test_scheduler_fires_at_daily_time(self):
+        fired = threading.Event()
+        target = (datetime.now() + timedelta(minutes=2)).replace(second=0, microsecond=0)
+        # 为避免测试等待两分钟，直接验证等待时间：目标时刻在 1~2 分钟内
+        scheduler = SyncScheduler(fired.set, 60)
+        scheduler.set_daily_times([target.strftime("%H:%M")])
+        wait = scheduler._wait_seconds()
+        assert 0 < wait <= 180
+        scheduler.start()
+        try:
+            assert scheduler.running
         finally:
             scheduler.stop()
 

@@ -35,6 +35,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractButton,
+    QAbstractSpinBox,
     QApplication,
     QDialog,
     QFrame,
@@ -55,8 +56,12 @@ from PySide6.QtWidgets import (
 
 from . import APP_DESCRIPTION, APP_NAME, APP_TITLE, REPO_URL, __version__, paths
 from .config import (
+    DEFAULT_INTERVAL_MINUTES,
+    DEFAULT_ROUNDS,
+    DEFAULT_TIMEOUT,
     INTERVAL_MAX,
     INTERVAL_MIN,
+    MAX_DAILY_TIMES,
     ROUNDS_MAX,
     ROUNDS_MIN,
     TIMEOUT_MAX,
@@ -610,6 +615,48 @@ def ask_confirm(
 # ---------------------------------------------------------------------------
 
 
+class SpinField(QWidget):
+    """带自定义上下箭头的数字 / 时间输入框（替代系统默认的细小箭头）。"""
+
+    def __init__(self, editor, width: int, *, step: int = 1) -> None:
+        super().__init__()
+        self.setProperty('role', 'stepper')
+        self.editor = editor
+        self._step = step
+        self.setFixedSize(width, 31)
+        editor.setButtonSymbols(QAbstractSpinBox.NoButtons)
+        editor.setFrame(False)
+        editor.setAlignment(Qt.AlignCenter)
+        editor.setProperty('variant', 'bare')
+        editor.setFocusPolicy(Qt.StrongFocus)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(8, 0, 4, 0)
+        layout.setSpacing(2)
+        layout.addWidget(editor, 1)
+        column = QVBoxLayout()
+        column.setSpacing(0)
+        column.setContentsMargins(0, 3, 0, 3)
+        self.up_btn = self._arrow('up', 1)
+        self.down_btn = self._arrow('down', -1)
+        column.addWidget(self.up_btn)
+        column.addWidget(self.down_btn)
+        layout.addLayout(column)
+
+    def _arrow(self, name: str, direction: int) -> QPushButton:
+        button = _make_button('', 'titlebar', height=13)
+        button.setFixedWidth(18)
+        button.setAccessibleName('增加' if direction > 0 else '减少')
+        button.clicked.connect(lambda: self.editor.stepBy(self._step * direction))
+        button._symbol_name = name  # type: ignore[attr-defined]
+        return button
+
+    def refresh_icons(self, color: str) -> None:
+        for button in self.findChildren(QPushButton):
+            name = getattr(button, '_symbol_name', None)
+            if name:
+                button.setIcon(symbol(name, color, 10))
+
+
 class MainWindow(QWidget):
     """TimeSeek 主窗口。所有公开方法均在 Qt 主线程调用。"""
 
@@ -693,6 +740,10 @@ class MainWindow(QWidget):
             widget.set_theme(self.theme)
         for widget in self.findChildren(ToggleSwitch):
             widget.set_theme(self.theme)
+        for field in self.findChildren(SpinField):
+            field.refresh_icons(self.theme['text_muted'])
+        if hasattr(self, '_daily_times'):
+            self._render_daily_times()
         for button, name in self._symbols:
             button.setIcon(symbol(name, self.theme['text_secondary']))
         self._refresh_theme_button()
@@ -929,10 +980,12 @@ class MainWindow(QWidget):
         layout.setSpacing(10)
         automatic = self._settings_group(layout)
         self.sw_scheduled = ToggleSwitch()
+        self.sw_scheduled.setAccessibleName('自动同步')
         automatic.addWidget(self._setting_row('自动同步', self.sw_scheduled))
         self.schedule_controls = QWidget()
-        schedule = QHBoxLayout(self.schedule_controls)
+        schedule = QVBoxLayout(self.schedule_controls)
         schedule.setContentsMargins(0, 0, 0, 0)
+        schedule.setSpacing(6)
         modes = QFrame()
         modes.setProperty('role', 'segment-bar')
         buttons = QHBoxLayout(modes)
@@ -944,27 +997,52 @@ class MainWindow(QWidget):
             button.setCheckable(True)
             buttons.addWidget(button)
         schedule.addWidget(modes)
-        schedule.addStretch()
+
+        # 按间隔：每 N 分钟
+        interval_page = QWidget()
+        interval_row = QHBoxLayout(interval_page)
+        interval_row.setContentsMargins(0, 0, 0, 0)
+        spin = QSpinBox()
+        spin.setRange(INTERVAL_MIN, INTERVAL_MAX)
+        self.step_interval = SpinField(spin, 118, step=5)
+        spin.setAccessibleName('同步间隔（分钟）')
+        interval_row.addWidget(self._setting_row('每', self.step_interval))
+        interval_row.addWidget(QLabel('分钟'), 0, Qt.AlignVCenter)
+        interval_row.addStretch(1)
+
+        # 每天定时：可添加多个时刻（类似闹钟）
+        daily_page = QWidget()
+        daily = QVBoxLayout(daily_page)
+        daily.setContentsMargins(0, 0, 0, 0)
+        daily.setSpacing(4)
+        add_row = QHBoxLayout()
+        add_row.setSpacing(8)
+        time_edit = QTimeEdit(QTime(9, 0))
+        time_edit.setDisplayFormat('HH:mm')
+        time_edit.setWrapping(True)
+        time_edit.setAccessibleName('添加定时时刻')
+        self.time_field = SpinField(time_edit, 118)
+        add_row.addWidget(self._setting_row('添加时刻', self.time_field))
+        add_row.addStretch(1)
+        self.add_time_btn = _make_button('添加', height=30)
+        self._symbols.append((self.add_time_btn, 'add'))
+        self.add_time_btn.clicked.connect(self._add_daily_time)
+        add_row.addWidget(self.add_time_btn)
+        daily.addLayout(add_row)
+        self.daily_rows = QVBoxLayout()
+        self.daily_rows.setSpacing(4)
+        daily.addLayout(self.daily_rows)
+        self.daily_empty_hint = _make_label('尚未添加时刻，例如添加 09:00 表示每天 09:00 同步。', 'hint')
+        daily.addWidget(self.daily_empty_hint)
+
         self.schedule_fields = QStackedWidget()
-        self.schedule_fields.setFixedSize(145, 34)
-        self.step_interval = QSpinBox()
-        self.step_interval.setRange(INTERVAL_MIN, INTERVAL_MAX)
-        self.step_interval.setSuffix(' 分钟')
-        self.step_interval.setAlignment(Qt.AlignCenter)
-        self.time_edit = QTimeEdit(QTime(9, 0))
-        self.time_edit.setDisplayFormat('HH:mm')
-        self.time_edit.setAlignment(Qt.AlignCenter)
-        self.time_edit.setWrapping(True)
-        self.sw_scheduled.setAccessibleName('自动同步')
-        for label, editor in (('每', self.step_interval), ('每天', self.time_edit)):
-            editor.setFixedSize(104, 31)
-            self.schedule_fields.addWidget(self._setting_row(label, editor))
-        self.step_interval.setAccessibleName('同步间隔（分钟）')
-        self.time_edit.setAccessibleName('每天同步时间（预览）')
+        self.schedule_fields.addWidget(interval_page)
+        self.schedule_fields.addWidget(daily_page)
         schedule.addWidget(self.schedule_fields)
         automatic.addWidget(self.schedule_controls)
         self.schedule_note = _make_label('', 'muted')
         automatic.addWidget(self.schedule_note)
+        self._daily_times: list[str] = []
         self.interval_btn.clicked.connect(lambda: self._select_mode(False))
         self.daily_btn.clicked.connect(lambda: self._select_mode(True))
         self.sw_scheduled.toggled.connect(self._update_schedule_preview)
@@ -972,8 +1050,8 @@ class MainWindow(QWidget):
         options = self._settings_group(layout)
         strategy = QHBoxLayout()
         strategy.setSpacing(22)
-        self.step_rounds = Stepper(ROUNDS_MIN, ROUNDS_MAX, value=2, width=96)
-        self.step_timeout = Stepper(TIMEOUT_MIN, TIMEOUT_MAX, step=0.5, decimals=1, value=2, width=96)
+        self.step_rounds = Stepper(ROUNDS_MIN, ROUNDS_MAX, value=DEFAULT_ROUNDS, width=96)
+        self.step_timeout = Stepper(TIMEOUT_MIN, TIMEOUT_MAX, step=0.5, decimals=1, value=DEFAULT_TIMEOUT, width=96)
         strategy.addWidget(self._setting_row('最多轮数', self.step_rounds), 1)
         strategy.addWidget(self._setting_row('超时（秒）', self.step_timeout), 1)
         options.addLayout(strategy)
@@ -1032,20 +1110,73 @@ class MainWindow(QWidget):
         self.daily_btn.setChecked(daily)
         self.schedule_fields.setCurrentIndex(int(daily))
         self._update_schedule_preview()
+        if self.stack.currentIndex() == 1:
+            self._adjust_height()
 
     def _update_schedule_preview(self) -> None:
         enabled = self.sw_scheduled.isChecked()
-        preview = enabled and self.daily_btn.isChecked()
         self.schedule_controls.setEnabled(enabled)
-        self.apply_btn.setEnabled(not preview)
-        self.settings_feedback.clear()
-        if preview:
-            text = '仅预览，暂不执行。切回「按间隔」后可应用设置。'
-        elif enabled:
-            text = '从上次同步完成时开始计时。'
-        else:
+        self.add_time_btn.setEnabled(enabled and len(self._daily_times) < MAX_DAILY_TIMES)
+        if not enabled:
             text = '自动同步已关闭，仍可手动同步。'
+        elif self.daily_btn.isChecked():
+            text = ('到达每个时刻各同步一次；电脑休眠错过的时刻不会补同步。' if self._daily_times
+                    else '请至少添加一个时刻，否则将按「按间隔」生效。')
+        else:
+            text = '从上次同步完成时开始计时。'
         self.schedule_note.setText(text)
+
+    def _add_daily_time(self) -> None:
+        text = self.time_field.editor.time().toString('HH:mm')
+        if text in self._daily_times:
+            self.settings_feedback.setText(f'{text} 已在列表中')
+            return
+        if len(self._daily_times) >= MAX_DAILY_TIMES:
+            self.settings_feedback.setText(f'最多添加 {MAX_DAILY_TIMES} 个时刻')
+            return
+        self._daily_times.append(text)
+        self._daily_times.sort()
+        self.settings_feedback.clear()
+        self._render_daily_times()
+
+    def _remove_daily_time(self, index: int) -> None:
+        if 0 <= index < len(self._daily_times):
+            self._daily_times.pop(index)
+            self.settings_feedback.clear()
+            self._render_daily_times()
+
+    def _render_daily_times(self) -> None:
+        while self.daily_rows.count():
+            item = self.daily_rows.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self.daily_empty_hint.setVisible(not self._daily_times)
+        for index, text in enumerate(self._daily_times):
+            row = QFrame()
+            row.setProperty('role', 'panel')
+            layout = QHBoxLayout(row)
+            layout.setContentsMargins(12, 4, 6, 4)
+            clock = QLabel()
+            clock.setPixmap(symbol('clock', self.theme['text_muted'], 14).pixmap(14, 14))
+            layout.addWidget(clock)
+            layout.addWidget(_make_label(f'每天 {text} 同步'))
+            layout.addStretch(1)
+            remove = _make_button('', 'titlebar', height=26)
+            remove.setFixedSize(26, 26)
+            remove.setIcon(symbol('trash', self.theme['text_muted'], 13))
+            remove.setAccessibleName(f'删除 {text}')
+            remove.setToolTip('删除该时刻')
+            remove.clicked.connect(lambda _=False, i=index: self._remove_daily_time(i))
+            layout.addWidget(remove)
+            self.daily_rows.addWidget(row)
+        self._render_daily_times_height()
+        self._update_schedule_preview()
+
+    def _render_daily_times_height(self) -> None:
+        # 行数变化后重新计算页面高度（仅当设置页为当前页时窗口高度才随之变化）
+        if self.stack.currentIndex() == 1:
+            self._adjust_height()
 
     def open_schedule(self) -> None:
         self._switch_tab(1)
@@ -1082,8 +1213,16 @@ class MainWindow(QWidget):
         layout.addWidget(control)
         return row
 
+    def _adjust_height(self) -> None:
+        """窗口高度随当前页面内容自适应（设置页的定时时刻列表会增减行）。"""
+        screen = QApplication.primaryScreen()
+        available = screen.availableGeometry().height() - 60 if screen is not None else 900
+        content = max(self.WINDOW_HEIGHT - 61, self.stack.sizeHint().height())
+        self.setFixedSize(self.WINDOW_WIDTH, min(available, content + 61))
+
     def _switch_tab(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
+        self._adjust_height()
         self.settings_btn.setVisible(index == 0)
         self.back_btn.setVisible(index == 1)
         self.title.setText('设置' if index else APP_NAME)
@@ -1093,15 +1232,22 @@ class MainWindow(QWidget):
     # ------------------------------------------------------------------
     def _load_config_to_vars(self) -> None:
         cfg = self.app.config
-        self._saved_schedule = cfg.scheduled_enabled, cfg.interval_minutes
+        self._saved_schedule = self._schedule_signature()
         self.step_rounds.setValue(cfg.rounds)
         self.step_timeout.setValue(cfg.timeout)
-        self.step_interval.setValue(cfg.interval_minutes)
+        self.step_interval.editor.setValue(cfg.interval_minutes)
         self.sw_scheduled.setChecked(bool(cfg.scheduled_enabled))
+        self._daily_times = list(cfg.daily_times)
+        self._select_mode(cfg.schedule_mode == "daily")
+        self._render_daily_times()
         self.sw_dry_run.setChecked(bool(cfg.dry_run))
         self.sw_sync_on_start.setChecked(bool(cfg.sync_on_start))
         self.sw_minimize.setChecked(bool(cfg.minimize_to_tray))
         self.sw_notify.setChecked(bool(cfg.notify))
+
+    def _schedule_signature(self):
+        cfg = self.app.config
+        return (cfg.scheduled_enabled, cfg.interval_minutes, cfg.schedule_mode, tuple(cfg.daily_times))
 
     def _refresh_admin_ui(self) -> None:
         if self.app.admin:
@@ -1123,10 +1269,20 @@ class MainWindow(QWidget):
     def _refresh_summary_hints(self) -> None:
         cfg = self.app.config
         self.schedule_arrow.setPixmap(symbol('next', self.theme['text_muted'], 12).pixmap(12, 12))
-        if cfg.scheduled_enabled:
-            self.schedule_hint.setText(f"定时同步：每 {cfg.interval_minutes} 分钟")
+        self._last_hint_refresh = datetime.now()
+        if not cfg.scheduled_enabled:
+            self.schedule_hint.setText("自动同步已关闭")
+            self.schedule_hint.setToolTip("点击设置自动同步")
+            return
+        if cfg.schedule_mode == "daily" and cfg.daily_times:
+            when = self.app.next_automatic_sync_text()
+            extra = f" · 共 {len(cfg.daily_times)} 个时刻" if len(cfg.daily_times) > 1 else ""
+            self.schedule_hint.setText(f"下次自动同步 {when}{extra}")
+            self.schedule_hint.setToolTip("每天 " + "、".join(cfg.daily_times))
         else:
-            self.schedule_hint.setText("定时同步：已关闭")
+            when = self.app.next_automatic_sync_text()
+            self.schedule_hint.setText(f"下次自动同步 {when} · 每 {cfg.interval_minutes} 分钟")
+            self.schedule_hint.setToolTip("按间隔自动同步")
 
     def _refresh_sources_tree(self, select: int | None = None) -> None:
         previous = self._selected_index()
@@ -1201,14 +1357,17 @@ class MainWindow(QWidget):
         """配置被应用修改后刷新界面控件（含主题）。"""
         if self._closing:
             return
-        # 切换主题或从托盘更改间隔时，保留其他尚未应用的编辑。
+        # 切换主题或从托盘更改设置时，保留其他尚未应用的编辑（仅同步自动同步相关控件）。
         self._apply_theme()
         cfg = self.app.config
-        if cfg.scheduled_enabled != self._saved_schedule[0]:
+        signature = self._schedule_signature()
+        if signature != self._saved_schedule:
             self.sw_scheduled.setChecked(cfg.scheduled_enabled)
-        if cfg.interval_minutes != self._saved_schedule[1]:
-            self.step_interval.setValue(cfg.interval_minutes)
-        self._saved_schedule = cfg.scheduled_enabled, cfg.interval_minutes
+            self._daily_times = list(cfg.daily_times)
+            self._select_mode(cfg.schedule_mode == "daily")
+            self.step_interval.editor.setValue(cfg.interval_minutes)
+            self._render_daily_times()
+            self._saved_schedule = signature
         self._refresh_sources_tree()
         self._refresh_autostart_ui()
         self._refresh_summary_hints()
@@ -1220,6 +1379,9 @@ class MainWindow(QWidget):
         now = datetime.now()
         self.clock_label.setText(now.strftime("%H:%M:%S"))
         self.date_label.setText(f"{now.strftime('%Y-%m-%d')} {WEEKDAYS[now.weekday()]}")
+        # 「约 N 分钟后」会随时间变化，每 30 秒刷新一次主页提示
+        if not hasattr(self, "_last_hint_refresh") or (now - self._last_hint_refresh).total_seconds() >= 30:
+            self._refresh_summary_hints()
 
     def _set_status(self, text: str, level: str = "idle") -> None:
         self.status_label.setText(text)
@@ -1415,17 +1577,21 @@ class MainWindow(QWidget):
     # 设置操作
     # ------------------------------------------------------------------
     def _on_apply_settings(self) -> None:
-        if self.sw_scheduled.isChecked() and self.daily_btn.isChecked():
+        daily = self.daily_btn.isChecked()
+        if daily and not self._daily_times and self.sw_scheduled.isChecked():
+            self.settings_feedback.setText("请先添加至少一个定时时刻")
             return
         saved = self.app.apply_settings(
             rounds=int(self.step_rounds.value()),
             timeout=float(self.step_timeout.value()),
-            interval_minutes=int(self.step_interval.value()),
+            interval_minutes=int(self.step_interval.editor.value()),
             scheduled_enabled=bool(self.sw_scheduled.isChecked()),
             sync_on_start=bool(self.sw_sync_on_start.isChecked()),
             minimize_to_tray=bool(self.sw_minimize.isChecked()),
             notify=bool(self.sw_notify.isChecked()),
             dry_run=bool(self.sw_dry_run.isChecked()),
+            schedule_mode="daily" if daily else "interval",
+            daily_times=list(self._daily_times),
         )
         if saved:
             self.settings_feedback.setText('设置已保存并生效')
@@ -1434,15 +1600,17 @@ class MainWindow(QWidget):
         if not ask_confirm(
             self._dialog_parent(),
             "恢复默认设置",
-            "将同步策略、定时与通知选项恢复为默认值（最多 2 轮、超时 2 秒、定时同步 30 分钟等）。\n时间源与开机自启不受影响，点击「应用设置」后生效。",
+            f"将同步与自动同步选项恢复为默认值（最多 {DEFAULT_ROUNDS} 轮、超时 {DEFAULT_TIMEOUT:g} 秒、"
+            f"按间隔每 {DEFAULT_INTERVAL_MINUTES} 分钟等）。\n时间源与开机自启不受影响，点击「应用设置」后生效。",
             ok_text="填入默认值",
         ):
             return
-        self.step_rounds.setValue(2)
-        self.step_timeout.setValue(2.0)
-        self.step_interval.setValue(30)
+        self.step_rounds.setValue(DEFAULT_ROUNDS)
+        self.step_timeout.setValue(DEFAULT_TIMEOUT)
+        self.step_interval.editor.setValue(DEFAULT_INTERVAL_MINUTES)
+        self._daily_times = []
         self._select_mode(False)
-        self.time_edit.setTime(QTime(9, 0))
+        self.time_field.editor.setTime(QTime(9, 0))
         self.sw_scheduled.setChecked(True)
         self.sw_dry_run.setChecked(False)
         self.sw_sync_on_start.setChecked(True)

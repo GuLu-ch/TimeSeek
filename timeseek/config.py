@@ -8,6 +8,7 @@ import logging
 import math
 import os
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,13 @@ ROUNDS_MIN, ROUNDS_MAX = 1, 10
 TIMEOUT_MIN, TIMEOUT_MAX = 0.2, 30.0
 INTERVAL_MIN, INTERVAL_MAX = 1, 1440
 DEFAULT_PORT = 123
+
+# 同步与自动同步的默认值
+DEFAULT_ROUNDS = 3
+DEFAULT_TIMEOUT = 3.0
+DEFAULT_INTERVAL_MINUTES = 120
+MAX_DAILY_TIMES = 16
+SCHEDULE_MODES = ("interval", "daily")  # 两种模式互斥，同一时间只有一种生效
 
 # 默认时间源：阿里云、腾讯云、国家授时中心；用户可在界面/配置中自行添加更多来源
 DEFAULT_SOURCES: tuple[tuple[str, int], ...] = (
@@ -57,6 +65,33 @@ def normalize_host(host: Any) -> str | None:
     return text
 
 
+def normalize_daily_time(value: Any) -> str | None:
+    """校验 ``HH:MM`` 格式的时刻（允许 ``H:MM``），非法返回 None。"""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    try:
+        return datetime.strptime(text, "%H:%M").strftime("%H:%M")
+    except ValueError:
+        return None
+
+
+def normalize_daily_times(values: Any, *, limit: int = MAX_DAILY_TIMES) -> list[str]:
+    """规范化每天定时时刻列表：去重、排序、限制数量。"""
+    if isinstance(values, str) or not isinstance(values, (list, tuple)):
+        return []
+    result: list[str] = []
+    for item in values:
+        parsed = normalize_daily_time(item)
+        if parsed and parsed not in result:
+            result.append(parsed)
+    return sorted(result)[:limit]
+
+
+def normalize_schedule_mode(value: Any) -> str:
+    return value if value in SCHEDULE_MODES else "interval"
+
+
 @dataclass
 class SourceConfig:
     """一个 NTP 时间源。"""
@@ -89,10 +124,12 @@ class Config:
 
     version: int = CONFIG_VERSION
     sources: list[SourceConfig] = field(default_factory=lambda: default_sources())
-    rounds: int = 2
-    timeout: float = 2.0
-    interval_minutes: int = 30
+    rounds: int = DEFAULT_ROUNDS
+    timeout: float = DEFAULT_TIMEOUT
+    interval_minutes: int = DEFAULT_INTERVAL_MINUTES
     scheduled_enabled: bool = True
+    schedule_mode: str = "interval"  # interval（按间隔） / daily（每天定时，互斥）
+    daily_times: list[str] = field(default_factory=list)  # ["HH:MM", ...]
     sync_on_start: bool = True
     minimize_to_tray: bool = True
     notify: bool = True
@@ -102,12 +139,17 @@ class Config:
     # ---- 校验后的字段读写 ----
     def normalize(self) -> "Config":
         """就地纠正字段到合法范围，并清理重复/非法来源。"""
-        self.rounds = _clamp_int(self.rounds, 2, ROUNDS_MIN, ROUNDS_MAX)
-        self.timeout = _clamp_float(self.timeout, 2.0, TIMEOUT_MIN, TIMEOUT_MAX)
+        self.rounds = _clamp_int(self.rounds, DEFAULT_ROUNDS, ROUNDS_MIN, ROUNDS_MAX)
+        self.timeout = _clamp_float(self.timeout, DEFAULT_TIMEOUT, TIMEOUT_MIN, TIMEOUT_MAX)
         self.interval_minutes = _clamp_int(
-            self.interval_minutes, 30, INTERVAL_MIN, INTERVAL_MAX
+            self.interval_minutes, DEFAULT_INTERVAL_MINUTES, INTERVAL_MIN, INTERVAL_MAX
         )
         self.scheduled_enabled = _to_bool(self.scheduled_enabled, True)
+        self.schedule_mode = normalize_schedule_mode(self.schedule_mode)
+        self.daily_times = normalize_daily_times(self.daily_times)
+        if self.schedule_mode == "daily" and not self.daily_times:
+            # 没有任何时刻的「每天定时」无意义，退回按间隔模式
+            self.schedule_mode = "interval"
         self.sync_on_start = _to_bool(self.sync_on_start, True)
         self.minimize_to_tray = _to_bool(self.minimize_to_tray, True)
         self.notify = _to_bool(self.notify, True)
@@ -126,6 +168,8 @@ class Config:
             "rounds": self.rounds,
             "timeout": self.timeout,
             "interval_minutes": self.interval_minutes,
+            "schedule_mode": self.schedule_mode,
+            "daily_times": list(self.daily_times),
             "scheduled_enabled": self.scheduled_enabled,
             "sync_on_start": self.sync_on_start,
             "minimize_to_tray": self.minimize_to_tray,
@@ -160,6 +204,8 @@ class Config:
             timeout=data.get("timeout", default.timeout),
             interval_minutes=data.get("interval_minutes", default.interval_minutes),
             scheduled_enabled=data.get("scheduled_enabled", default.scheduled_enabled),
+            schedule_mode=data.get("schedule_mode", default.schedule_mode),
+            daily_times=data.get("daily_times", default.daily_times),
             sync_on_start=data.get("sync_on_start", default.sync_on_start),
             minimize_to_tray=data.get("minimize_to_tray", default.minimize_to_tray),
             notify=data.get("notify", default.notify),

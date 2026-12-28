@@ -6,9 +6,36 @@ import logging
 import math
 import threading
 import time
+from datetime import datetime, timedelta
 from typing import Callable
 
 log = logging.getLogger(__name__)
+
+
+def seconds_until_next_daily(times, now: datetime | None = None) -> float:
+    """计算距离 ``HH:MM`` 列表中下一个时刻的秒数（已过今天的时刻顺延到明天）。"""
+    return max(0.0, (next_daily_time(times, now) - (now or datetime.now())).total_seconds())
+
+
+def next_daily_time(times, now: datetime | None = None) -> datetime:
+    """返回 ``HH:MM`` 列表中下一个将到来的本地时间。"""
+    from .config import normalize_daily_time
+
+    now = now or datetime.now()
+    candidates = []
+    for item in times:
+        parsed = normalize_daily_time(item)
+        if not parsed:
+            continue
+        hour, minute = (int(part) for part in parsed.split(":"))
+        candidate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if candidate <= now:
+            candidate += timedelta(days=1)
+        candidates.append(candidate)
+    if not candidates:
+        # 没有有效时刻：一天后再检查，避免空转
+        return now + timedelta(days=1)
+    return min(candidates)
 
 
 class SyncScheduler:
@@ -37,6 +64,7 @@ class SyncScheduler:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._last_run = clock()
+        self._daily_times: list[str] | None = None
 
     @staticmethod
     def _validate_interval(minutes: float) -> float:
@@ -94,25 +122,49 @@ class SyncScheduler:
         self._wake.set()
 
     def reset(self) -> None:
-        """把计时基准重置为当前时刻（下一次触发 = 现在 + 间隔）。"""
+        """把计时基准重置为当前时刻（下一次触发 = 现在 + 间隔；每天定时模式下无影响）。"""
         with self._lock:
             self._last_run = self._clock()
         self._wake.set()
 
+    def set_daily_times(self, times) -> None:
+        """切换为「每天定时」模式（传入 HH:MM 列表）；传入空列表/None 则回到按间隔模式。"""
+        from .config import normalize_daily_times
+
+        normalized = normalize_daily_times(times)
+        with self._lock:
+            self._daily_times = normalized or None
+        self._wake.set()
+
+    @property
+    def daily_times(self) -> list[str] | None:
+        with self._lock:
+            return list(self._daily_times) if self._daily_times else None
+
     def next_run_in(self) -> float:
         """距离下一次定时触发还有多少秒（不小于 0）。"""
         with self._lock:
+            daily = self._daily_times
             interval = self._interval_minutes * 60.0
             due = self._last_run + interval
+        if daily:
+            return seconds_until_next_daily(daily)
+        return max(0.0, due - self._clock())
+
+    def _wait_seconds(self) -> float:
+        """当前模式下的等待秒数：每天定时按「下一个时刻」计算，按间隔按「上次同步 + 间隔」。"""
+        with self._lock:
+            daily = self._daily_times
+            interval = self._interval_minutes * 60.0
+            due = self._last_run + interval
+        if daily:
+            return seconds_until_next_daily(daily)
         return max(0.0, due - self._clock())
 
     # ---- 线程主体 ----
     def _run(self) -> None:
         while not self._stop.is_set():
-            with self._lock:
-                interval = self._interval_minutes * 60.0
-                due = self._last_run + interval
-            wait = due - self._clock()
+            wait = self._wait_seconds()
             if wait > 0:
                 self._wake.wait(wait)
                 self._wake.clear()
