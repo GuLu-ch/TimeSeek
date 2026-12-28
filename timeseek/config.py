@@ -1,0 +1,284 @@
+"""应用配置：数据模型、校验与 JSON 原子读写。"""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import logging
+import math
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from . import paths
+
+log = logging.getLogger(__name__)
+
+CONFIG_VERSION = 1
+
+# 校验边界
+ROUNDS_MIN, ROUNDS_MAX = 1, 10
+TIMEOUT_MIN, TIMEOUT_MAX = 0.2, 30.0
+INTERVAL_MIN, INTERVAL_MAX = 1, 1440
+DEFAULT_PORT = 123
+
+# 默认时间源：国内公共 NTP 优先，同时包含国际来源作为兜底
+DEFAULT_SOURCES: tuple[tuple[str, int], ...] = (
+    ("ntp.aliyun.com", DEFAULT_PORT),
+    ("ntp1.aliyun.com", DEFAULT_PORT),
+    ("ntp.tencent.com", DEFAULT_PORT),
+    ("time1.cloud.tencent.com", DEFAULT_PORT),
+    ("ntp.sjtu.edu.cn", DEFAULT_PORT),
+    ("ntp.ntsc.ac.cn", DEFAULT_PORT),
+    ("time.windows.com", DEFAULT_PORT),
+    ("time.apple.com", DEFAULT_PORT),
+    ("time.cloudflare.com", DEFAULT_PORT),
+    ("cn.pool.ntp.org", DEFAULT_PORT),
+    ("pool.ntp.org", DEFAULT_PORT),
+)
+
+
+def normalize_host(host: Any) -> str | None:
+    """校验并规范化主机名或 IP 地址，非法时返回 ``None``。"""
+    if not isinstance(host, str):
+        return None
+    text = host.strip()
+    if not text or len(text) > 253 or any(ch.isspace() for ch in text):
+        return None
+    # 允许形如 http:// 的误输入被明确拒绝（本工具只支持 NTP）
+    if "://" in text or "/" in text:
+        return None
+    try:
+        ipaddress.ip_address(text)
+        return text
+    except ValueError:
+        pass
+    labels = text.split(".")
+    for label in labels:
+        if not label or len(label) > 63:
+            return None
+        if label.startswith("-") or label.endswith("-"):
+            return None
+        if not all(ch.isascii() and (ch.isalnum() or ch == "-") for ch in label):
+            return None
+    return text
+
+
+@dataclass
+class SourceConfig:
+    """一个 NTP 时间源。"""
+
+    host: str
+    port: int = DEFAULT_PORT
+    enabled: bool = True
+
+    def display(self) -> str:
+        return self.host if self.port == DEFAULT_PORT else f"{self.host}:{self.port}"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"host": self.host, "port": self.port, "enabled": self.enabled}
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "SourceConfig | None":
+        if not isinstance(data, dict):
+            return None
+        host = normalize_host(data.get("host"))
+        if not host:
+            return None
+        port = _clamp_int(data.get("port", DEFAULT_PORT), DEFAULT_PORT, 1, 65535)
+        enabled = _to_bool(data.get("enabled", True), True)
+        return cls(host=host, port=port, enabled=enabled)
+
+
+@dataclass
+class Config:
+    """应用配置。"""
+
+    version: int = CONFIG_VERSION
+    sources: list[SourceConfig] = field(default_factory=lambda: default_sources())
+    rounds: int = 2
+    timeout: float = 2.0
+    interval_minutes: int = 30
+    scheduled_enabled: bool = True
+    sync_on_start: bool = True
+    minimize_to_tray: bool = True
+    notify: bool = True
+
+    # ---- 校验后的字段读写 ----
+    def normalize(self) -> "Config":
+        """就地纠正字段到合法范围，并清理重复/非法来源。"""
+        self.rounds = _clamp_int(self.rounds, 2, ROUNDS_MIN, ROUNDS_MAX)
+        self.timeout = _clamp_float(self.timeout, 2.0, TIMEOUT_MIN, TIMEOUT_MAX)
+        self.interval_minutes = _clamp_int(
+            self.interval_minutes, 30, INTERVAL_MIN, INTERVAL_MAX
+        )
+        self.scheduled_enabled = _to_bool(self.scheduled_enabled, True)
+        self.sync_on_start = _to_bool(self.sync_on_start, True)
+        self.minimize_to_tray = _to_bool(self.minimize_to_tray, True)
+        self.notify = _to_bool(self.notify, True)
+        self.sources = dedupe_sources(self.sources)
+        return self
+
+    def enabled_sources(self) -> list[SourceConfig]:
+        return [s for s in self.sources if s.enabled]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": self.version,
+            "sources": [s.to_dict() for s in self.sources],
+            "rounds": self.rounds,
+            "timeout": self.timeout,
+            "interval_minutes": self.interval_minutes,
+            "scheduled_enabled": self.scheduled_enabled,
+            "sync_on_start": self.sync_on_start,
+            "minimize_to_tray": self.minimize_to_tray,
+            "notify": self.notify,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "Config":
+        """从字典宽松地构造配置：缺失或非法字段回退到默认值。"""
+        default = cls()
+        if not isinstance(data, dict):
+            return default
+        sources_raw = data.get("sources")
+        sources = default_sources()
+        if isinstance(sources_raw, list):
+            parsed: list[SourceConfig] = []
+            for item in sources_raw:
+                source = SourceConfig.from_dict(item)
+                if source is not None:
+                    parsed.append(source)
+                else:
+                    log.warning("忽略非法时间源配置项: %r", item)
+            # 显式为空列表时尊重用户选择；仅当字段缺失/类型错误时使用默认来源
+            if parsed or not sources_raw:
+                sources = parsed
+        cfg = cls(
+            version=_clamp_int(data.get("version", CONFIG_VERSION), CONFIG_VERSION, 1, 999),
+            sources=sources,
+            rounds=data.get("rounds", default.rounds),
+            timeout=data.get("timeout", default.timeout),
+            interval_minutes=data.get("interval_minutes", default.interval_minutes),
+            scheduled_enabled=data.get("scheduled_enabled", default.scheduled_enabled),
+            sync_on_start=data.get("sync_on_start", default.sync_on_start),
+            minimize_to_tray=data.get("minimize_to_tray", default.minimize_to_tray),
+            notify=data.get("notify", default.notify),
+        )
+        return cfg.normalize()
+
+    def copy(self) -> "Config":
+        """返回深拷贝（通过字典往返，避免共享可变列表）。"""
+        return Config.from_dict(self.to_dict())
+
+
+def default_sources() -> list[SourceConfig]:
+    return [SourceConfig(host=h, port=p, enabled=True) for h, p in DEFAULT_SOURCES]
+
+
+def dedupe_sources(sources: list[SourceConfig]) -> list[SourceConfig]:
+    """去除无效与重复来源（按 host 不区分大小写 + port），保持原有顺序。"""
+    result: list[SourceConfig] = []
+    seen: set[tuple[str, int]] = set()
+    for source in sources:
+        host = normalize_host(getattr(source, "host", None))
+        if not host:
+            continue
+        port = _clamp_int(getattr(source, "port", DEFAULT_PORT), DEFAULT_PORT, 1, 65535)
+        key = (host.lower(), port)
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(
+            SourceConfig(host=host, port=port, enabled=_to_bool(getattr(source, "enabled", True), True))
+        )
+    return result
+
+
+# ---------------------------------------------------------------------------
+# 类型转换辅助
+# ---------------------------------------------------------------------------
+
+
+def _to_bool(value: Any, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in ("1", "true", "yes", "on"):
+            return True
+        if text in ("0", "false", "no", "off"):
+            return False
+    return default
+
+
+def _clamp_int(value: Any, default: int, low: int, high: int) -> int:
+    if isinstance(value, bool):
+        return default
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    if isinstance(value, float) and not value.is_integer():
+        return default
+    return max(low, min(high, number))
+
+
+def _clamp_float(value: Any, default: float, low: float, high: float) -> float:
+    if isinstance(value, bool):
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(number):
+        return default
+    return max(low, min(high, number))
+
+
+# ---------------------------------------------------------------------------
+# 持久化
+# ---------------------------------------------------------------------------
+
+
+class ConfigStore:
+    """配置文件的加载与保存（原子替换写入）。"""
+
+    def __init__(self, path: Path | str | None = None) -> None:
+        self.path = Path(path) if path is not None else paths.config_path()
+
+    def load(self) -> Config:
+        """读取配置；文件不存在时写入默认配置，文件损坏时回退默认值。"""
+        if not self.path.exists():
+            config = Config()
+            try:
+                self.save(config)
+            except OSError as exc:
+                log.warning("无法写入默认配置文件 %s: %s", self.path, exc)
+            return config
+        try:
+            raw = self.path.read_text(encoding="utf-8-sig")
+            data = json.loads(raw)
+            return Config.from_dict(data)
+        except (OSError, ValueError, TypeError) as exc:
+            log.error("配置文件 %s 无法读取或格式错误，已使用默认配置: %s", self.path, exc)
+            return Config()
+
+    def save(self, config: Config) -> None:
+        """校验后原子写入配置文件。"""
+        config.normalize()
+        paths.ensure_parent(self.path)
+        text = json.dumps(config.to_dict(), ensure_ascii=False, indent=2) + "\n"
+        tmp_path = self.path.with_name(self.path.name + ".tmp")
+        try:
+            tmp_path.write_text(text, encoding="utf-8")
+            os.replace(tmp_path, self.path)
+        finally:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
