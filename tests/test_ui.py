@@ -427,6 +427,59 @@ class TestMainWindow:
         window.interval_btn.click()
         assert (window.width(), window.height()) == (width, height)
 
+    def test_sync_click_as_non_admin_asks_to_elevate(self, ui_app, monkeypatch):
+        application, window = ui_app
+        application.admin = False
+        application.config.dry_run = False
+        asked: list[tuple] = []
+        restarted: list[bool] = []
+        started: list[str] = []
+        monkeypatch.setattr(ui_module, "ask_confirm", lambda *a, **k: asked.append((a, k)) or True)
+        monkeypatch.setattr(application, "restart_as_admin", lambda: restarted.append(True))
+        monkeypatch.setattr(application, "start_sync", lambda trigger="manual": started.append(trigger))
+        window._on_sync_clicked()
+        assert len(asked) == 1
+        assert "管理员" in asked[0][0][1]
+        assert asked[0][1]["ok_text"] == "以管理员身份运行"
+        assert restarted == [True]
+        assert started == []
+
+    def test_sync_click_non_admin_cancel_does_nothing(self, ui_app, monkeypatch):
+        application, window = ui_app
+        application.admin = False
+        application.config.dry_run = False
+        restarted: list[bool] = []
+        started: list[str] = []
+        monkeypatch.setattr(ui_module, "ask_confirm", lambda *a, **k: False)
+        monkeypatch.setattr(application, "restart_as_admin", lambda: restarted.append(True))
+        monkeypatch.setattr(application, "start_sync", lambda trigger="manual": started.append(trigger))
+        window._on_sync_clicked()
+        assert restarted == [] and started == []
+
+    def test_sync_click_as_admin_starts_sync_directly(self, ui_app, monkeypatch):
+        application, window = ui_app
+        application.admin = True
+        application.config.dry_run = False
+        called: list[bool] = []
+        started: list[str] = []
+        monkeypatch.setattr(ui_module, "ask_confirm", lambda *a, **k: called.append(True) or True)
+        monkeypatch.setattr(application, "start_sync", lambda trigger="manual": started.append(trigger))
+        window._on_sync_clicked()
+        assert called == []
+        assert started == ["manual"]
+
+    def test_sync_click_as_non_admin_in_dry_run_start_sync(self, ui_app, monkeypatch):
+        application, window = ui_app
+        application.admin = False
+        application.config.dry_run = True
+        called: list[bool] = []
+        started: list[str] = []
+        monkeypatch.setattr(ui_module, "ask_confirm", lambda *a, **k: called.append(True) or True)
+        monkeypatch.setattr(application, "start_sync", lambda trigger="manual": started.append(trigger))
+        window._on_sync_clicked()
+        assert called == []
+        assert started == ["manual"]
+
     def test_status_levels_update_label_and_dot(self, ui_app):
         _application, window = ui_app
         for level in ("busy", "ok", "info", "warn", "error", "idle"):

@@ -1405,6 +1405,18 @@ class MainWindow(QWidget):
     # 同步状态事件
     # ------------------------------------------------------------------
     def _on_sync_clicked(self) -> None:
+        if not self.app.admin and not self.app.config.dry_run:
+            # 普通权限且未开启模拟模式：修改系统时间需要管理员权限，直接提示并可一键提权重启
+            if ask_confirm(
+                self._dialog_parent(),
+                '需要管理员权限',
+                '校准系统时间需要管理员权限。\n点击「以管理员身份运行」将在授权后重新启动 TimeSeek。',
+                ok_text='以管理员身份运行',
+                cancel_text='取消',
+                kind='warn',
+            ):
+                self.app.restart_as_admin()
+            return
         self.app.start_sync("manual")
 
     def on_sync_started(self, trigger: str) -> None:
