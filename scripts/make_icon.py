@@ -37,8 +37,9 @@ def main() -> None:
     if not source.exists():
         raise SystemExit(f"源图不存在: {source}")
     png_path, ico_path = build_icons(source)
-    print(f"已生成: {png_path} ({png_path.stat().st_size} bytes)")
-    print(f"已生成: {ico_path} ({ico_path.stat().st_size} bytes)")
+    # 控制台输出保持纯 ASCII，避免英文 Windows 控制台（cp1252）编码错误
+    print(f"Generated: {png_path} ({png_path.stat().st_size} bytes)")
+    print(f"Generated: {ico_path} ({ico_path.stat().st_size} bytes)")
 
 
 if __name__ == "__main__":
