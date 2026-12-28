@@ -1,0 +1,2 @@
+# TimeSeek 运行依赖（Windows 10/11）
+PySide6-Essentials>=6.8,<6.9

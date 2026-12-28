@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "timeseek"
+dynamic = ["version"]
+description = "TimeSeek — 轻量 Windows 时间同步工具：多源并发、多轮重试、托盘常驻、现代 Qt 界面"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "GuLu-ch" }]
+keywords = ["windows", "time", "ntp", "sntp", "clock", "sync", "tray", "pyside6"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Win32 (MS Windows)",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Systems Administration",
+]
+dependencies = ["PySide6-Essentials>=6.8,<6.9"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "pyinstaller>=6.10", "Pillow>=10.0"]
+
+[project.urls]
+Homepage = "https://github.com/GuLu-ch/TimeSeek"
+Repository = "https://github.com/GuLu-ch/TimeSeek"
+Issues = "https://github.com/GuLu-ch/TimeSeek/issues"
+
+[project.gui-scripts]
+timeseek = "timeseek.app:main"
+
+[tool.setuptools.packages.find]
+include = ["timeseek*"]
+
+[tool.setuptools.dynamic]
+version = { attr = "timeseek.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
