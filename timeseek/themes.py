@@ -375,6 +375,8 @@ QScrollBar::handle:vertical { background: $scrollbar; border-radius: 4px; min-he
 QScrollBar::handle:vertical:hover { background: $scrollbar_hover; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; width: 0; background: transparent; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+QScrollArea#dailyScroll, QScrollArea#dailyScroll > QWidget > QWidget { background: transparent; border: none; }
+QWidget#dailyList { background: transparent; }
 
 QMenu { background-color: $menu_bg; border: 1px solid $menu_border; border-radius: 11px; padding: 6px; color: $menu_text; }
 QMenu::item { padding: 8px 26px 8px 12px; border-radius: 6px; font-size: 13px; background: transparent; }

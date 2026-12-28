@@ -333,8 +333,8 @@ class TestMainWindow:
         application, window = ui_app
         window._switch_tab(1)
         window.daily_btn.click()
-        assert window.daily_empty_hint.isHidden() is False
         assert window.daily_rows.count() == 0
+        assert window.daily_count.text() == "0/16"
         window.time_field.editor.setTime(QTime(9, 30))
         window.add_time_btn.click()
         window.time_field.editor.setTime(QTime(7, 0))
@@ -343,7 +343,7 @@ class TestMainWindow:
         window.add_time_btn.click()  # 重复时刻不添加
         assert window._daily_times == ["07:00", "09:30"]
         assert window.daily_rows.count() == 2
-        assert window.daily_empty_hint.isHidden() is True
+        assert window.daily_count.text() == "2/16"
         assert "已在列表中" in window.settings_feedback.text()
         # 删除第一个（07:00）
         first_row = window.daily_rows.itemAt(0).widget()
@@ -396,7 +396,7 @@ class TestMainWindow:
         window._switch_tab(1)
         window.sw_scheduled.setChecked(False)
         assert window.schedule_controls.isEnabled() is False
-        assert "已关闭" in window.schedule_note.text()
+        assert window.add_time_btn.isEnabled() is False
         # 未应用前主页仍显示已生效的配置；应用后主页提示变为已关闭
         assert "下次自动同步" in window.schedule_hint.text()
         window._on_apply_settings()
@@ -404,6 +404,28 @@ class TestMainWindow:
         assert window.schedule_hint.text() == "自动同步已关闭"
         window.sw_scheduled.setChecked(True)
         assert window.schedule_controls.isEnabled() is True
+        assert window.add_time_btn.isEnabled() is True
+
+    def test_many_daily_times_do_not_grow_window(self, ui_app):
+        _application, window = ui_app
+        window._switch_tab(1)
+        window.daily_btn.click()
+        width, height = window.width(), window.height()
+        scroll_height = window.daily_scroll.height()
+        for hour in (7, 9, 12, 18, 22, 6, 8):
+            window.time_field.editor.setTime(QTime(hour, 15))
+            window.add_time_btn.click()
+        assert window.daily_rows.count() == 7
+        assert window.daily_count.text() == "7/16"
+        # 窗口尺寸与滚动区高度保持不变：列表在固定高度的滚动区内部滚动
+        assert (window.width(), window.height()) == (width, height)
+        assert window.daily_scroll.height() == scroll_height == 82
+        assert window.daily_scroll.widget() is window.daily_rows.parentWidget()
+        window._switch_tab(0)
+        assert (window.width(), window.height()) == (width, height)
+        window._switch_tab(1)
+        window.interval_btn.click()
+        assert (window.width(), window.height()) == (width, height)
 
     def test_status_levels_update_label_and_dot(self, ui_app):
         _application, window = ui_app

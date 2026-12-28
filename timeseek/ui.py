@@ -45,6 +45,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMenu,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QStackedWidget,
     QTimeEdit,
@@ -821,6 +822,9 @@ class MainWindow(QWidget):
         self.stack.addWidget(self._build_sources_page())
         self.stack.addWidget(self._build_settings_page())
         outer.addWidget(self.stack, 1)
+        # 固定窗口高度：按两页中较高者一次算定，之后列表增减、切换模式都不再改变窗口尺寸
+        content_height = self.stack.sizeHint().height()
+        self.setFixedSize(self.WINDOW_WIDTH, max(self.WINDOW_HEIGHT, content_height + 61))
         self.sync_btn.setShortcut('F5')
         self._switch_tab(0)
 
@@ -1029,19 +1033,37 @@ class MainWindow(QWidget):
         self.add_time_btn.clicked.connect(self._add_daily_time)
         add_row.addWidget(self.add_time_btn)
         daily.addLayout(add_row)
-        self.daily_rows = QVBoxLayout()
+        list_header = QHBoxLayout()
+        list_header.setContentsMargins(0, 2, 0, 0)
+        list_header.addWidget(_make_label('已添加时刻', 'hint'))
+        self.daily_count = _make_label('0', 'hint')
+        list_header.addWidget(self.daily_count)
+        list_header.addStretch(1)
+        list_header.addWidget(_make_label('列表可滚动，最多 16 个', 'hint'))
+        daily.addLayout(list_header)
+        # 固定高度的滚动区：约显示两条，添加更多时内部滚动，不会把窗口撑高
+        self.daily_scroll = QScrollArea()
+        self.daily_scroll.setObjectName('dailyScroll')
+        self.daily_scroll.setWidgetResizable(True)
+        self.daily_scroll.setFrameShape(QFrame.NoFrame)
+        self.daily_scroll.setFixedHeight(82)
+        self.daily_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.daily_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.daily_scroll.viewport().setAutoFillBackground(False)
+        container = QWidget()
+        container.setObjectName('dailyList')
+        self.daily_rows = QVBoxLayout(container)
+        self.daily_rows.setContentsMargins(0, 0, 4, 0)
         self.daily_rows.setSpacing(4)
-        daily.addLayout(self.daily_rows)
-        self.daily_empty_hint = _make_label('尚未添加时刻，例如添加 09:00 表示每天 09:00 同步。', 'hint')
-        daily.addWidget(self.daily_empty_hint)
+        self.daily_rows.setAlignment(Qt.AlignTop)
+        self.daily_scroll.setWidget(container)
+        daily.addWidget(self.daily_scroll)
 
         self.schedule_fields = QStackedWidget()
         self.schedule_fields.addWidget(interval_page)
         self.schedule_fields.addWidget(daily_page)
         schedule.addWidget(self.schedule_fields)
         automatic.addWidget(self.schedule_controls)
-        self.schedule_note = _make_label('', 'muted')
-        automatic.addWidget(self.schedule_note)
         self._daily_times: list[str] = []
         self.interval_btn.clicked.connect(lambda: self._select_mode(False))
         self.daily_btn.clicked.connect(lambda: self._select_mode(True))
@@ -1110,21 +1132,11 @@ class MainWindow(QWidget):
         self.daily_btn.setChecked(daily)
         self.schedule_fields.setCurrentIndex(int(daily))
         self._update_schedule_preview()
-        if self.stack.currentIndex() == 1:
-            self._adjust_height()
 
     def _update_schedule_preview(self) -> None:
         enabled = self.sw_scheduled.isChecked()
         self.schedule_controls.setEnabled(enabled)
         self.add_time_btn.setEnabled(enabled and len(self._daily_times) < MAX_DAILY_TIMES)
-        if not enabled:
-            text = '自动同步已关闭，仍可手动同步。'
-        elif self.daily_btn.isChecked():
-            text = ('到达每个时刻各同步一次；电脑休眠错过的时刻不会补同步。' if self._daily_times
-                    else '请至少添加一个时刻，否则将按「按间隔」生效。')
-        else:
-            text = '从上次同步完成时开始计时。'
-        self.schedule_note.setText(text)
 
     def _add_daily_time(self) -> None:
         text = self.time_field.editor.time().toString('HH:mm')
@@ -1151,12 +1163,13 @@ class MainWindow(QWidget):
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()
-        self.daily_empty_hint.setVisible(not self._daily_times)
+        self.daily_count.setText(f'{len(self._daily_times)}/{MAX_DAILY_TIMES}')
         for index, text in enumerate(self._daily_times):
             row = QFrame()
             row.setProperty('role', 'panel')
+            row.setFixedHeight(38)
             layout = QHBoxLayout(row)
-            layout.setContentsMargins(12, 4, 6, 4)
+            layout.setContentsMargins(12, 2, 4, 2)
             clock = QLabel()
             clock.setPixmap(symbol('clock', self.theme['text_muted'], 14).pixmap(14, 14))
             layout.addWidget(clock)
@@ -1170,13 +1183,13 @@ class MainWindow(QWidget):
             remove.clicked.connect(lambda _=False, i=index: self._remove_daily_time(i))
             layout.addWidget(remove)
             self.daily_rows.addWidget(row)
-        self._render_daily_times_height()
+        # 新内容加入后滚到底部，方便看到刚添加的时刻
+        QTimer.singleShot(0, self._scroll_daily_to_end)
         self._update_schedule_preview()
 
-    def _render_daily_times_height(self) -> None:
-        # 行数变化后重新计算页面高度（仅当设置页为当前页时窗口高度才随之变化）
-        if self.stack.currentIndex() == 1:
-            self._adjust_height()
+    def _scroll_daily_to_end(self) -> None:
+        bar = self.daily_scroll.verticalScrollBar()
+        bar.setValue(bar.maximum())
 
     def open_schedule(self) -> None:
         self._switch_tab(1)
@@ -1213,16 +1226,8 @@ class MainWindow(QWidget):
         layout.addWidget(control)
         return row
 
-    def _adjust_height(self) -> None:
-        """窗口高度随当前页面内容自适应（设置页的定时时刻列表会增减行）。"""
-        screen = QApplication.primaryScreen()
-        available = screen.availableGeometry().height() - 60 if screen is not None else 900
-        content = max(self.WINDOW_HEIGHT - 61, self.stack.sizeHint().height())
-        self.setFixedSize(self.WINDOW_WIDTH, min(available, content + 61))
-
     def _switch_tab(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
-        self._adjust_height()
         self.settings_btn.setVisible(index == 0)
         self.back_btn.setVisible(index == 1)
         self.title.setText('设置' if index else APP_NAME)
