@@ -773,8 +773,9 @@ class TestDetailedLogging:
             application.scheduler.stop()
             logger = logging.getLogger("timeseek")
             for handler in list(logger.handlers):
-                logger.removeHandler(handler)
-                handler.close()
+                if getattr(handler, "_timeseek_managed", False):
+                    logger.removeHandler(handler)
+                    handler.close()
 
     def test_successful_apply_detail_is_logged(self, app, monkeypatch, tmp_path):
         log_path = tmp_path / "timeseek.log"

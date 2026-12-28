@@ -327,11 +327,13 @@ class TestLogging:
     def teardown_method(self):
         logger = logging.getLogger(ROOT_LOGGER_NAME)
         for handler in list(logger.handlers):
-            logger.removeHandler(handler)
-            try:
-                handler.close()
-            except Exception:  # noqa: BLE001
-                pass
+            # 仅清理本模块添加的处理器，保留 pytest 日志插件挂载的捕获处理器
+            if getattr(handler, "_timeseek_managed", False):
+                logger.removeHandler(handler)
+                try:
+                    handler.close()
+                except Exception:  # noqa: BLE001
+                    pass
 
     def test_setup_logging_writes_file(self, tmp_path):
         log_path = tmp_path / "logs" / "timeseek.log"
@@ -370,9 +372,27 @@ class TestLogging:
         assert file_handlers[0].backupCount == FILE_LOG_BACKUPS == 3
 
     def test_console_handler_is_optional(self, tmp_path):
-        logger = setup_logging(tmp_path / "timeseek.log", console=False)
-        assert all(not isinstance(h, logging.StreamHandler) or hasattr(h, "maxBytes") for h in logger.handlers)
-        logger = setup_logging(tmp_path / "timeseek.log", console=True)
-        streams = [h for h in logger.handlers if isinstance(h, logging.StreamHandler) and not hasattr(h, "maxBytes")]
+        def managed_handlers():
+            # 忽略 pytest 日志插件自己的捕获处理器（LogCaptureHandler，非本模块添加）
+            return [
+                h
+                for h in setup_logging(tmp_path / "timeseek.log", console=False).handlers
+                if getattr(h, "_timeseek_managed", False)
+            ]
+
+        handlers = managed_handlers()
+        assert len(handlers) == 1
+        assert isinstance(handlers[0], logging.FileHandler)
+        assert isinstance(handlers[0], logging.StreamHandler)  # FileHandler 是 StreamHandler 的子类
+        assert not [h for h in handlers if type(h) is logging.StreamHandler]
+
+        console_logger = setup_logging(tmp_path / "timeseek.log", console=True)
+        streams = [
+            h
+            for h in console_logger.handlers
+            if getattr(h, "_timeseek_managed", False)
+            and isinstance(h, logging.StreamHandler)
+            and not hasattr(h, "maxBytes")
+        ]
         assert len(streams) == 1
         assert streams[0].level == logging.INFO
