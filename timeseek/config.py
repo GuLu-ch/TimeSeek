@@ -339,7 +339,14 @@ class ConfigStore:
         try:
             raw = self.path.read_text(encoding="utf-8-sig")
             data = json.loads(raw)
-            return Config.from_dict(data)
+            config = Config.from_dict(data)
+            # 旧版本配置完成迁移后立即回写，避免每次启动重复迁移
+            if isinstance(data, dict) and data.get("version", 1) != config.version:
+                try:
+                    self.save(config)
+                except OSError as exc:
+                    log.warning("回写迁移后的配置失败 %s: %s", self.path, exc)
+            return config
         except (OSError, ValueError, TypeError) as exc:
             log.error("配置文件 %s 无法读取或格式错误，已使用默认配置: %s", self.path, exc)
             return Config()

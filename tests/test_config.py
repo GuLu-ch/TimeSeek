@@ -292,10 +292,12 @@ class TestConfigMigration:
         store = ConfigStore(path)
         cfg = store.load()
         assert (cfg.rounds, cfg.timeout, cfg.interval_minutes) == (3, 3.0, 120)
-        store.save(cfg)
+        # 迁移后立即回写到磁盘（版本与数值均已升级）
         saved = json.loads(path.read_text(encoding="utf-8"))
         assert saved["version"] == 2
         assert (saved["rounds"], saved["timeout"], saved["interval_minutes"]) == (3, 3.0, 120)
+        store.save(cfg)
+        assert json.loads(path.read_text(encoding="utf-8")) == saved
 
 
 class TestDedupeSources:
