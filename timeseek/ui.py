@@ -21,6 +21,7 @@ from PySide6.QtCore import (
     QRectF,
     QSize,
     Qt,
+    QTime,
     QTimer,
     Signal,
 )
@@ -43,8 +44,9 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMenu,
     QPushButton,
-    QSizePolicy,
+    QSpinBox,
     QStackedWidget,
+    QTimeEdit,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -62,7 +64,7 @@ from .config import (
     SourceConfig,
     normalize_host,
 )
-from .icon import load_icon
+from .icon import load_icon, symbol
 from .syncer import COLLECT_WINDOW_ERROR
 from .themes import (
     Theme,
@@ -76,7 +78,7 @@ from .win_effects import DWMSBT_TRANSIENTWINDOW, apply_backdrop
 
 if TYPE_CHECKING:
     from .app import Application, RunResult
-    from .syncer import ProbeResult
+    from .syncer import ProbeResult, SourceResult
 
 log = logging.getLogger(__name__)
 
@@ -167,7 +169,7 @@ class ToggleSwitch(QAbstractButton):
         self.setCheckable(True)
         self.setFixedSize(38, 22)
         self.setCursor(Qt.PointingHandCursor)
-        self.setFocusPolicy(Qt.NoFocus)
+        self.setFocusPolicy(Qt.StrongFocus)
         self._offset = 0.0
         self._anim = QPropertyAnimation(self, b"offset", self)
         self._anim.setDuration(140)
@@ -216,6 +218,10 @@ class ToggleSwitch(QAbstractButton):
             painter.setBrush(QColor(theme["switch_off"]))
             painter.setPen(QPen(QColor(theme["switch_off_border"]), 1))
         painter.drawRoundedRect(rect, radius, radius)
+        if self.hasFocus():
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(QColor(theme['input_focus_border']), 2))
+            painter.drawRoundedRect(rect, radius, radius)
 
         knob = 16.0
         x = 3.0 + self._offset * (self.width() - 6.0 - knob)
@@ -323,7 +329,7 @@ def _make_button(
         button.setMinimumWidth(min_width)
     if cursor:
         button.setCursor(Qt.PointingHandCursor)
-    button.setFocusPolicy(Qt.NoFocus)
+    button.setFocusPolicy(Qt.TabFocus)
     return button
 
 
@@ -607,8 +613,8 @@ def ask_confirm(
 class MainWindow(QWidget):
     """TimeSeek 主窗口。所有公开方法均在 Qt 主线程调用。"""
 
-    WINDOW_WIDTH = 600
-    WINDOW_HEIGHT = 640
+    WINDOW_WIDTH = 488
+    WINDOW_HEIGHT = 500
     RADIUS = 14
 
     def __init__(self, app: "Application") -> None:
@@ -630,7 +636,8 @@ class MainWindow(QWidget):
         self._autostart_busy = False
         self._glass_enabled = False
         self._glass_applied = False
-        self._source_status: dict[tuple[str, int], str] = {}
+        self._source_status: dict[tuple[str, int], ProbeResult | SourceResult] = {}
+        self._symbols: list[tuple[QPushButton, str]] = []
 
         self._build_ui()
         self._apply_theme_to_widgets()
@@ -640,7 +647,7 @@ class MainWindow(QWidget):
         self._refresh_summary_hints()
         self._refresh_sources_tree()
         self._set_status("就绪", "idle")
-        self._set_detail("点击「立即同步」并发查询所有时间源并校准系统时间（F5）")
+        self._set_detail("")
 
         self._clock_timer = QTimer(self)
         self._clock_timer.setInterval(250)
@@ -686,18 +693,18 @@ class MainWindow(QWidget):
             widget.set_theme(self.theme)
         for widget in self.findChildren(ToggleSwitch):
             widget.set_theme(self.theme)
+        for button, name in self._symbols:
+            button.setIcon(symbol(name, self.theme['text_secondary']))
         self._refresh_theme_button()
         repolish(self.admin_badge)
         repolish(self.status_label)
         self._refresh_sources_tree()
 
     def _refresh_theme_button(self) -> None:
-        if self.theme_name == "dark":
-            self.theme_btn.setText("浅色")
-            self.theme_btn.setToolTip("切换为浅色主题")
-        else:
-            self.theme_btn.setText("深色")
-            self.theme_btn.setToolTip("切换为深色主题")
+        dark = self.theme_name == 'dark'
+        self.theme_btn.setIcon(symbol('light' if dark else 'dark', self.theme['text_secondary']))
+        self.theme_btn.setToolTip('切换为浅色主题' if dark else '切换为深色主题')
+        self.theme_btn.setAccessibleName(self.theme_btn.toolTip())
 
     def _on_toggle_theme(self) -> None:
         new_name = "light" if self.theme_name == "dark" else "dark"
@@ -735,7 +742,7 @@ class MainWindow(QWidget):
         path = QPainterPath()
         path.addRoundedRect(rect, self.RADIUS, self.RADIUS)
 
-        alpha = int(theme["window_alpha"]) - (16 if self._glass_enabled else 0)
+        alpha = int(theme["window_alpha"]) - 6 if self._glass_enabled else 255
         top = QColor(theme["window_top"])
         bottom = QColor(theme["window_bottom"])
         top.setAlpha(max(0, min(255, alpha)))
@@ -750,261 +757,249 @@ class MainWindow(QWidget):
         painter.setPen(QPen(QColor(theme["window_border"]), 1.0))
         painter.drawPath(path)
 
-        # 顶部极细高光
-        highlight = QColor(theme["window_highlight"])
-        highlight.setAlpha(26 if theme["name"] == "dark" else 150)
-        painter.setPen(QPen(highlight, 1.0))
-        painter.drawLine(18, 2, self.width() - 18, 2)
-
     # ------------------------------------------------------------------
     # 界面构建
     # ------------------------------------------------------------------
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(16, 0, 16, 10)
+        outer.setContentsMargins(18, 0, 18, 12)
         outer.setSpacing(0)
-
         outer.addWidget(self._build_title_bar())
-        outer.addWidget(self._build_status_card())
-
-        tab_row = QHBoxLayout()
-        tab_row.setContentsMargins(0, 12, 0, 8)
-        seg_bar = QFrame()
-        seg_bar.setProperty("role", "segment-bar")
-        seg_layout = QHBoxLayout(seg_bar)
-        seg_layout.setContentsMargins(3, 3, 3, 3)
-        seg_layout.setSpacing(2)
-        self.tab_sources_btn = _make_button("时间源", "segment", height=28, min_width=84)
-        self.tab_sources_btn.setCheckable(True)
-        self.tab_sources_btn.setChecked(True)
-        self.tab_settings_btn = _make_button("设置", "segment", height=28, min_width=84)
-        self.tab_settings_btn.setCheckable(True)
-        seg_layout.addWidget(self.tab_sources_btn)
-        seg_layout.addWidget(self.tab_settings_btn)
-        tab_row.addWidget(seg_bar)
-        tab_row.addStretch(1)
-        outer.addLayout(tab_row)
-
+        outer.addWidget(_divider())
         self.stack = QStackedWidget()
         self.stack.addWidget(self._build_sources_page())
         self.stack.addWidget(self._build_settings_page())
         outer.addWidget(self.stack, 1)
+        self.sync_btn.setShortcut('F5')
+        self._switch_tab(0)
 
-        outer.addWidget(self._build_footer())
-
-        self.tab_sources_btn.clicked.connect(lambda: self._switch_tab(0))
-        self.tab_settings_btn.clicked.connect(lambda: self._switch_tab(1))
+    def _icon_button(self, name, tooltip, slot, *, variant='titlebar'):
+        button = _make_button('', variant, height=30)
+        button.setFixedWidth(30)
+        button.setAccessibleName(tooltip)
+        button.setToolTip(tooltip)
+        button.clicked.connect(slot)
+        self._symbols.append((button, name))
+        return button
 
     def _build_title_bar(self) -> QWidget:
         bar = DragArea()
         bar.setFixedHeight(48)
         layout = QHBoxLayout(bar)
-        layout.setContentsMargins(2, 8, 0, 0)
-        layout.setSpacing(8)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
 
         icon_label = QLabel()
         icon_label.setFixedSize(24, 24)
         icon_label.setPixmap(load_icon().pixmap(QSize(24, 24)))
         layout.addWidget(icon_label, 0, Qt.AlignVCenter)
 
-        layout.addWidget(_make_label("TimeSeek", "app-title"), 0, Qt.AlignVCenter)
-        layout.addWidget(_make_label("轻量 Windows 时间同步工具", "subtitle"), 0, Qt.AlignVCenter)
-        layout.addStretch(1)
+        layout.addSpacing(3)
+        self.back_btn = self._icon_button('back', '返回主页', lambda: self._switch_tab(0))
+        self.title = _make_label(APP_NAME, 'app-title')
+        layout.addWidget(self.back_btn)
+        layout.addWidget(self.title)
 
         self.admin_badge = QLabel("普通权限")
         self.admin_badge.setProperty("role", "badge")
         self.admin_badge.setProperty("badge", "user")
         self.admin_badge.setAlignment(Qt.AlignCenter)
         layout.addWidget(self.admin_badge, 0, Qt.AlignVCenter)
-        layout.addSpacing(4)
-
-        self.theme_btn = _make_button("浅色", "titlebar", height=26)
-        self.theme_btn.setFixedWidth(42)
-        self.theme_btn.clicked.connect(self._on_toggle_theme)
-        layout.addWidget(self.theme_btn, 0, Qt.AlignVCenter)
-        minimize_btn = _make_button("—", "titlebar", height=26)
-        minimize_btn.setFixedWidth(28)
-        minimize_btn.setToolTip("最小化")
-        minimize_btn.clicked.connect(self.showMinimized)
-        layout.addWidget(minimize_btn, 0, Qt.AlignVCenter)
-        close_btn = _make_button("✕", "close", height=26)
-        close_btn.setFixedWidth(28)
-        close_btn.setToolTip("关闭（隐藏到托盘）")
-        close_btn.clicked.connect(self.close)
-        layout.addWidget(close_btn, 0, Qt.AlignVCenter)
+        layout.addStretch(1)
+        self.theme_btn = self._icon_button('light', '切换主题', self._on_toggle_theme)
+        self.settings_btn = self._icon_button('settings', '设置', lambda: self._switch_tab(1))
+        layout.addWidget(self.theme_btn)
+        layout.addWidget(self.settings_btn)
+        layout.addSpacing(6)
+        layout.addWidget(self._icon_button('minimize', '最小化', self.showMinimized))
+        layout.addWidget(self._icon_button('close', '关闭', self.close, variant='close'))
         return bar
 
     def _build_status_card(self) -> QWidget:
-        card = QFrame()
-        card.setProperty("role", "card")
+        card = QWidget()
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(16, 12, 16, 12)
-        layout.setSpacing(6)
+        layout.setContentsMargins(4, 0, 4, 0)
+        layout.setSpacing(10)
 
         top = QHBoxLayout()
-        top.setSpacing(8)
-        self.status_dot = StatusDot("idle", self.theme)
-        top.addWidget(self.status_dot, 0, Qt.AlignVCenter)
-        self.status_label = _make_label("就绪", "headline", wrap=True)
-        self.status_label.setProperty("level", "idle")
-        self.status_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        top.addWidget(self.status_label, 1)
-
         clock_col = QVBoxLayout()
         clock_col.setSpacing(0)
         self.clock_label = _make_label("--:--:--", "clock")
-        self.clock_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.date_label = _make_label("", "date")
-        self.date_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         clock_col.addWidget(self.clock_label)
         clock_col.addWidget(self.date_label)
         top.addLayout(clock_col)
-        layout.addLayout(top)
-
-        self.detail_label = _make_label("", "detail", wrap=True)
-        self.detail_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        layout.addWidget(self.detail_label)
-
-        actions = QHBoxLayout()
-        actions.setContentsMargins(0, 4, 0, 0)
-        actions.setSpacing(8)
-        self.sync_btn = _make_button("立即同步", "primary", height=36, min_width=128)
+        top.addStretch()
+        actions = QVBoxLayout()
+        actions.setSpacing(3)
+        self.sync_btn = _make_button('立即同步', 'primary', height=38, min_width=124)
+        self.sync_btn.setToolTip('立即同步 (F5)')
         self.sync_btn.clicked.connect(self._on_sync_clicked)
-        actions.addWidget(self.sync_btn)
-        self.elevate_btn = _make_button("以管理员身份运行", height=36)
+        self.elevate_btn = _make_button('以管理员身份运行', 'link', height=23)
         self.elevate_btn.clicked.connect(self._on_elevate)
+        actions.addWidget(self.sync_btn)
         actions.addWidget(self.elevate_btn)
-        actions.addStretch(1)
-        self.schedule_hint = _make_label("", "muted")
-        actions.addWidget(self.schedule_hint)
-        layout.addLayout(actions)
+        top.addLayout(actions)
+        layout.addLayout(top)
+        status = QHBoxLayout()
+        status.setSpacing(6)
+        self.status_dot = StatusDot('idle', self.theme)
+        self.status_label = _make_label('就绪', 'headline')
+        self.detail_label = _make_label('', 'detail')
+        self.detail_label.setTextFormat(Qt.PlainText)
+        self.detail_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        status.addWidget(self.status_dot)
+        status.addWidget(self.status_label)
+        status.addWidget(self.detail_label, 1)
+        layout.addLayout(status)
         return card
 
     def _build_sources_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        layout.setContentsMargins(0, 14, 0, 0)
+        layout.setSpacing(9)
+        layout.addWidget(self._build_status_card())
+        layout.addSpacing(3)
+        self.schedule_hint = _make_button('', 'nav', height=38)
+        self._symbols.append((self.schedule_hint, 'clock'))
+        self.schedule_arrow = QLabel(self.schedule_hint)
+        self.schedule_arrow.setAttribute(Qt.WA_TransparentForMouseEvents)
+        arrow_layout = QHBoxLayout(self.schedule_hint)
+        arrow_layout.setContentsMargins(0, 0, 10, 0)
+        arrow_layout.addStretch()
+        arrow_layout.addWidget(self.schedule_arrow)
+        self.schedule_hint.setToolTip('设置自动同步')
+        self.schedule_hint.clicked.connect(self.open_schedule)
+        layout.addWidget(self.schedule_hint)
 
-        layout.addWidget(
-            _make_label(
-                "并发查询所有已启用来源，全部失败才重试，按延迟择优 · 双击编辑，右键更多操作",
-                "hint",
-                wrap=True,
-            )
-        )
+        toolbar = QHBoxLayout()
+        toolbar.setSpacing(4)
+        toolbar.addWidget(_make_label('时间源', 'section'))
+        self.source_count = _make_label('', 'muted')
+        toolbar.addWidget(self.source_count)
+        toolbar.addStretch()
+        self.test_btn = _make_button('测试全部', 'compact', height=28)
+        self.test_btn.clicked.connect(self._start_probe)
+        toolbar.addWidget(self.test_btn)
+        add_btn = _make_button('添加', 'compact', height=28)
+        self._symbols.append((add_btn, 'add'))
+        add_btn.clicked.connect(self._add_source)
+        toolbar.addWidget(add_btn)
+        layout.addLayout(toolbar)
 
         table_card = QFrame()
         table_card.setProperty("role", "panel")
         table_layout = QVBoxLayout(table_card)
-        table_layout.setContentsMargins(6, 4, 6, 6)
+        table_layout.setContentsMargins(7, 2, 7, 3)
         self.source_tree = QTreeWidget()
-        self.source_tree.setColumnCount(2)
-        self.source_tree.setHeaderLabels(["时间源", "最近状态"])
+        self.source_tree.setHeaderLabels(['服务器', '延迟', '偏差', ''])
         self.source_tree.setRootIsDecorated(False)
         self.source_tree.setIndentation(0)
-        self.source_tree.setUniformRowHeights(True)
+        self.source_tree.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.source_tree.setSelectionMode(QTreeWidget.SingleSelection)
-        self.source_tree.setFocusPolicy(Qt.NoFocus)
         self.source_tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.source_tree.setMouseTracking(True)
         header = self.source_tree.header()
-        header.setSectionResizeMode(0, QHeaderView.Fixed)
-        header.setSectionResizeMode(1, QHeaderView.Stretch)
-        header.setStretchLastSection(True)
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(QHeaderView.Fixed)
+        header.setSectionResizeMode(0, QHeaderView.Stretch)
         header.setFixedHeight(28)
         header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        self.source_tree.setColumnWidth(0, 186)
+        for column, width in ((1, 88), (2, 102), (3, 36)):
+            self.source_tree.setColumnWidth(column, width)
+        self.source_tree.setEditTriggers(QTreeWidget.NoEditTriggers)
         self.source_tree.itemDoubleClicked.connect(lambda *_: self._edit_source())
         self.source_tree.itemSelectionChanged.connect(self._update_source_buttons)
         self.source_tree.customContextMenuRequested.connect(self._on_tree_context_menu)
+        self.source_menu = self._style_menu(QMenu(self))
+        self.btn_edit = self.source_menu.addAction('编辑…', self._edit_source)
+        self.btn_toggle = self.source_menu.addAction('禁用', self._toggle_source)
+        self.source_menu.addSeparator()
+        self.btn_delete = self.source_menu.addAction('删除…', self._delete_source)
         table_layout.addWidget(self.source_tree)
         layout.addWidget(table_card, 1)
-
-        buttons = QHBoxLayout()
-        buttons.setContentsMargins(0, 2, 0, 0)
-        buttons.setSpacing(6)
-        add_btn = _make_button("添加", height=30)
-        add_btn.clicked.connect(self._add_source)
-        self.btn_edit = _make_button("编辑", height=30)
-        self.btn_edit.clicked.connect(self._edit_source)
-        self.btn_delete = _make_button("删除", height=30)
-        self.btn_delete.clicked.connect(self._delete_source)
-        self.btn_toggle = _make_button("启用 / 禁用", height=30)
-        self.btn_toggle.clicked.connect(self._toggle_source)
-        for button in (add_btn, self.btn_edit, self.btn_delete, self.btn_toggle):
-            buttons.addWidget(button)
-        buttons.addStretch(1)
-        self.test_btn = _make_button("测试全部", "soft", height=30, min_width=92)
-        self.test_btn.clicked.connect(self._start_probe)
-        buttons.addWidget(self.test_btn)
-        layout.addLayout(buttons)
+        layout.addWidget(self._build_footer())
         return page
 
     def _build_settings_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
-
-        cards = QHBoxLayout()
-        cards.setSpacing(10)
-
-        left = QFrame()
-        left.setProperty("role", "card")
-        left_layout = QVBoxLayout(left)
-        left_layout.setContentsMargins(14, 12, 14, 12)
-        left_layout.setSpacing(4)
-        left_layout.addWidget(_make_label("同步策略", "section"))
-        self.step_rounds = Stepper(ROUNDS_MIN, ROUNDS_MAX, step=1, decimals=0, value=2, width=104)
-        left_layout.addWidget(self._setting_row("最大重试轮数", self.step_rounds))
-        self.step_timeout = Stepper(TIMEOUT_MIN, TIMEOUT_MAX, step=0.5, decimals=1, value=2.0, width=104)
-        left_layout.addWidget(self._setting_row("单次超时（秒）", self.step_timeout))
-        left_layout.addWidget(
-            _make_label(
-                "每轮并发查询所有启用来源，全部失败才重试；单轮最坏耗时约为超时 + 0.3 秒。",
-                "hint",
-                wrap=True,
-            )
-        )
-        left_layout.addSpacing(2)
-        left_layout.addWidget(_divider())
-        left_layout.addSpacing(2)
-        self.sw_dry_run = ToggleSwitch()
-        left_layout.addWidget(self._toggle_row("模拟模式（只检测，不修改时间）", self.sw_dry_run))
-        self.sw_sync_on_start = ToggleSwitch()
-        left_layout.addWidget(self._toggle_row("启动后立即同步一次", self.sw_sync_on_start))
-        self.sw_minimize = ToggleSwitch()
-        left_layout.addWidget(self._toggle_row("关闭窗口时最小化到托盘", self.sw_minimize))
-        left_layout.addStretch(1)
-
-        right = QFrame()
-        right.setProperty("role", "card")
-        right_layout = QVBoxLayout(right)
-        right_layout.setContentsMargins(14, 12, 14, 12)
-        right_layout.setSpacing(4)
-        right_layout.addWidget(_make_label("定时 · 通知 · 自启", "section"))
+        layout.setContentsMargins(0, 12, 0, 2)
+        layout.setSpacing(10)
+        automatic = self._settings_group(layout)
         self.sw_scheduled = ToggleSwitch()
-        right_layout.addWidget(self._toggle_row("启用定时同步", self.sw_scheduled))
-        self.step_interval = Stepper(INTERVAL_MIN, INTERVAL_MAX, step=1, decimals=0, value=30, width=104)
-        right_layout.addWidget(self._setting_row("同步间隔（分钟）", self.step_interval))
-        right_layout.addWidget(_make_label("从上次同步完成时开始计时。", "hint", wrap=True))
-        right_layout.addSpacing(2)
-        right_layout.addWidget(_divider())
-        right_layout.addSpacing(2)
-        self.sw_notify = ToggleSwitch()
-        right_layout.addWidget(self._toggle_row("同步完成后发送系统通知", self.sw_notify))
-        right_layout.addSpacing(1)
-        self.sw_autostart = ToggleSwitch()
-        self.sw_autostart.clicked.connect(self._on_toggle_autostart)
-        right_layout.addWidget(self._toggle_row("开机自启", self.sw_autostart))
-        self.autostart_hint = _make_label("当前状态：未启用", "hint", wrap=True)
-        right_layout.addWidget(self.autostart_hint)
-        right_layout.addStretch(1)
+        automatic.addWidget(self._setting_row('自动同步', self.sw_scheduled))
+        self.schedule_controls = QWidget()
+        schedule = QHBoxLayout(self.schedule_controls)
+        schedule.setContentsMargins(0, 0, 0, 0)
+        modes = QFrame()
+        modes.setProperty('role', 'segment-bar')
+        buttons = QHBoxLayout(modes)
+        buttons.setContentsMargins(3, 3, 3, 3)
+        buttons.setSpacing(0)
+        self.interval_btn = _make_button('按间隔', 'segment', height=26)
+        self.daily_btn = _make_button('每天定时', 'segment', height=26)
+        for button in (self.interval_btn, self.daily_btn):
+            button.setCheckable(True)
+            buttons.addWidget(button)
+        schedule.addWidget(modes)
+        schedule.addStretch()
+        self.schedule_fields = QStackedWidget()
+        self.schedule_fields.setFixedSize(145, 34)
+        self.step_interval = QSpinBox()
+        self.step_interval.setRange(INTERVAL_MIN, INTERVAL_MAX)
+        self.step_interval.setSuffix(' 分钟')
+        self.step_interval.setAlignment(Qt.AlignCenter)
+        self.time_edit = QTimeEdit(QTime(9, 0))
+        self.time_edit.setDisplayFormat('HH:mm')
+        self.time_edit.setAlignment(Qt.AlignCenter)
+        self.time_edit.setWrapping(True)
+        self.sw_scheduled.setAccessibleName('自动同步')
+        for label, editor in (('每', self.step_interval), ('每天', self.time_edit)):
+            editor.setFixedSize(104, 31)
+            self.schedule_fields.addWidget(self._setting_row(label, editor))
+        self.step_interval.setAccessibleName('同步间隔（分钟）')
+        self.time_edit.setAccessibleName('每天同步时间（预览）')
+        schedule.addWidget(self.schedule_fields)
+        automatic.addWidget(self.schedule_controls)
+        self.schedule_note = _make_label('', 'muted')
+        automatic.addWidget(self.schedule_note)
+        self.interval_btn.clicked.connect(lambda: self._select_mode(False))
+        self.daily_btn.clicked.connect(lambda: self._select_mode(True))
+        self.sw_scheduled.toggled.connect(self._update_schedule_preview)
 
-        cards.addWidget(left, 1)
-        cards.addWidget(right, 1)
-        layout.addLayout(cards, 1)
+        options = self._settings_group(layout)
+        strategy = QHBoxLayout()
+        strategy.setSpacing(22)
+        self.step_rounds = Stepper(ROUNDS_MIN, ROUNDS_MAX, value=2, width=96)
+        self.step_timeout = Stepper(TIMEOUT_MIN, TIMEOUT_MAX, step=0.5, decimals=1, value=2, width=96)
+        strategy.addWidget(self._setting_row('最多轮数', self.step_rounds), 1)
+        strategy.addWidget(self._setting_row('超时（秒）', self.step_timeout), 1)
+        options.addLayout(strategy)
+        self.sw_dry_run = ToggleSwitch()
+        self.sw_sync_on_start = ToggleSwitch()
+        self.sw_minimize = ToggleSwitch()
+        self.sw_notify = ToggleSwitch()
+        self.sw_autostart = ToggleSwitch()
+        self.sw_autostart.setAccessibleName('开机自启')
+        for label, switch in (
+            ('仅检测，不修改系统时间', self.sw_dry_run),
+            ('启动后立即同步', self.sw_sync_on_start),
+            ('同步完成后通知', self.sw_notify),
+            ('关闭窗口时隐藏到托盘', self.sw_minimize),
+        ):
+            options.addWidget(_divider())
+            options.addWidget(self._setting_row(label, switch))
+        autostart = self._settings_group(layout)
+        self.sw_autostart.clicked.connect(self._on_toggle_autostart)
+        login = QHBoxLayout()
+        login.addWidget(QLabel('开机自启'))
+        self.autostart_hint = _make_label('', 'hint')
+        login.addWidget(self.autostart_hint, 1)
+        login.addWidget(self.sw_autostart)
+        autostart.addLayout(login)
+        layout.addStretch(1)
 
         save_row = QHBoxLayout()
         save_row.setContentsMargins(0, 2, 0, 0)
@@ -1013,12 +1008,48 @@ class MainWindow(QWidget):
         self.apply_btn.clicked.connect(self._on_apply_settings)
         defaults_btn = _make_button("恢复默认", height=32, min_width=80)
         defaults_btn.clicked.connect(self._on_restore_defaults)
-        save_row.addWidget(self.apply_btn)
         save_row.addWidget(defaults_btn)
+        self.settings_feedback = _make_label('', 'muted')
         save_row.addStretch(1)
-        save_row.addWidget(_make_label("修改后点击「应用设置」生效", "hint"))
+        save_row.addWidget(self.settings_feedback)
+        save_row.addWidget(self.apply_btn)
         layout.addLayout(save_row)
+        self._select_mode(False)
         return page
+
+    @staticmethod
+    def _settings_group(layout):
+        frame = QFrame()
+        frame.setProperty('role', 'card')
+        group = QVBoxLayout(frame)
+        group.setContentsMargins(14, 10, 14, 10)
+        group.setSpacing(5)
+        layout.addWidget(frame)
+        return group
+
+    def _select_mode(self, daily: bool) -> None:
+        self.interval_btn.setChecked(not daily)
+        self.daily_btn.setChecked(daily)
+        self.schedule_fields.setCurrentIndex(int(daily))
+        self._update_schedule_preview()
+
+    def _update_schedule_preview(self) -> None:
+        enabled = self.sw_scheduled.isChecked()
+        preview = enabled and self.daily_btn.isChecked()
+        self.schedule_controls.setEnabled(enabled)
+        self.apply_btn.setEnabled(not preview)
+        self.settings_feedback.clear()
+        if preview:
+            text = '仅预览，暂不执行。切回「按间隔」后可应用设置。'
+        elif enabled:
+            text = '从上次同步完成时开始计时。'
+        else:
+            text = '自动同步已关闭，仍可手动同步。'
+        self.schedule_note.setText(text)
+
+    def open_schedule(self) -> None:
+        self._switch_tab(1)
+        self.sw_scheduled.setFocus()
 
     def _build_footer(self) -> QWidget:
         footer = QWidget()
@@ -1026,15 +1057,15 @@ class MainWindow(QWidget):
         layout = QHBoxLayout(footer)
         layout.setContentsMargins(2, 2, 0, 0)
         layout.setSpacing(2)
-        layout.addWidget(_make_label("日志：%APPDATA%\\TimeSeek\\logs", "hint"), 0, Qt.AlignVCenter)
-        layout.addStretch(1)
         log_btn = _make_button("查看日志", "link", height=24)
+        self._symbols.append((log_btn, 'log'))
         log_btn.clicked.connect(self.open_log_file)
         dir_btn = _make_button("数据目录", "link", height=24)
         dir_btn.clicked.connect(self.open_data_dir)
         about_btn = _make_button("关于", "link", height=24)
         about_btn.clicked.connect(self._show_about)
         layout.addWidget(log_btn)
+        layout.addStretch(1)
         layout.addWidget(dir_btn)
         layout.addWidget(about_btn)
         return footer
@@ -1045,31 +1076,24 @@ class MainWindow(QWidget):
         layout = QHBoxLayout(row)
         layout.setContentsMargins(0, 2, 0, 2)
         layout.setSpacing(8)
+        control.setAccessibleName(text)
         layout.addWidget(QLabel(text))
         layout.addStretch(1)
         layout.addWidget(control)
         return row
 
-    @staticmethod
-    def _toggle_row(text: str, switch: ToggleSwitch) -> QWidget:
-        row = QWidget()
-        layout = QHBoxLayout(row)
-        layout.setContentsMargins(0, 3, 0, 3)
-        layout.setSpacing(8)
-        layout.addWidget(QLabel(text), 1)
-        layout.addWidget(switch, 0, Qt.AlignRight | Qt.AlignVCenter)
-        return row
-
     def _switch_tab(self, index: int) -> None:
-        self.tab_sources_btn.setChecked(index == 0)
-        self.tab_settings_btn.setChecked(index == 1)
         self.stack.setCurrentIndex(index)
+        self.settings_btn.setVisible(index == 0)
+        self.back_btn.setVisible(index == 1)
+        self.title.setText('设置' if index else APP_NAME)
 
     # ------------------------------------------------------------------
     # 配置读写与界面刷新
     # ------------------------------------------------------------------
     def _load_config_to_vars(self) -> None:
         cfg = self.app.config
+        self._saved_schedule = cfg.scheduled_enabled, cfg.interval_minutes
         self.step_rounds.setValue(cfg.rounds)
         self.step_timeout.setValue(cfg.timeout)
         self.step_interval.setValue(cfg.interval_minutes)
@@ -1098,6 +1122,7 @@ class MainWindow(QWidget):
 
     def _refresh_summary_hints(self) -> None:
         cfg = self.app.config
+        self.schedule_arrow.setPixmap(symbol('next', self.theme['text_muted'], 12).pixmap(12, 12))
         if cfg.scheduled_enabled:
             self.schedule_hint.setText(f"定时同步：每 {cfg.interval_minutes} 分钟")
         else:
@@ -1113,27 +1138,40 @@ class MainWindow(QWidget):
         try:
             tree.clear()
             sources = self.app.config.sources
-            normal = QColor(theme["ok"])
-            failed = QColor(theme["error"])
+            self.source_count.setText(str(len(sources)))
             idle = QColor(theme["tree_text"])
             disabled = QColor(theme["tree_disabled_text"])
             for index, source in enumerate(sources):
-                status = self._source_status.get(_source_key(source), "—")
+                result = self._source_status.get(_source_key(source))
+                delay, offset = '待检测', '—'
+                color = QColor(theme['text_muted'])
+                description = ''
                 if not source.enabled:
+                    delay = '已禁用'
                     color = disabled
-                    status = f"已禁用 · {status}" if status != "—" else "已禁用"
-                elif status.startswith("正常"):
-                    color = normal
-                elif status.startswith("失败"):
-                    color = failed
-                else:
+                elif result and result.ok:
+                    delay, offset = format_ms(result.delay), format_offset(result.offset)
                     color = idle
-                item = QTreeWidgetItem([source.display(), status])
+                elif result and result.error == COLLECT_WINDOW_ERROR:
+                    delay = '未等待'
+                    description = '已有更快来源响应'
+                elif result:
+                    delay = '超时' if '超时' in (result.error or '') else '失败'
+                    color = QColor(theme['error'])
+                    description = result.error or '未知错误'
+                item = QTreeWidgetItem([source.display(), delay, offset, ''])
                 item.setForeground(0, QBrush(idle if source.enabled else disabled))
                 item.setForeground(1, QBrush(color))
-                item.setToolTip(0, f"{source.host}:{source.port}")
-                item.setToolTip(1, status)
+                item.setForeground(2, QBrush(idle if source.enabled else disabled))
+                item.setToolTip(0, source.display())
+                item.setToolTip(1, description)
                 tree.addTopLevelItem(item)
+                more = _make_button('', 'titlebar', height=28)
+                more.setIcon(symbol('more', theme['text_secondary']))
+                more.setToolTip('更多操作')
+                more.setAccessibleName(f'{source.display()} 的更多操作')
+                more.clicked.connect(lambda checked=False, i=index: self._open_source_actions(i))
+                tree.setItemWidget(item, 3, more)
             if sources and select is not None and 0 <= select < len(sources):
                 tree.setCurrentItem(tree.topLevelItem(select))
         finally:
@@ -1148,7 +1186,10 @@ class MainWindow(QWidget):
         return index if index >= 0 else None
 
     def _update_source_buttons(self) -> None:
-        has_selection = self._selected_index() is not None
+        index = self._selected_index()
+        has_selection = index is not None
+        if has_selection:
+            self.btn_toggle.setText('禁用' if self.app.config.sources[index].enabled else '启用')
         for button in (self.btn_edit, self.btn_delete, self.btn_toggle):
             button.setEnabled(has_selection)
         total = len(self.app.config.sources)
@@ -1160,8 +1201,14 @@ class MainWindow(QWidget):
         """配置被应用修改后刷新界面控件（含主题）。"""
         if self._closing:
             return
+        # 切换主题或从托盘更改间隔时，保留其他尚未应用的编辑。
         self._apply_theme()
-        self._load_config_to_vars()
+        cfg = self.app.config
+        if cfg.scheduled_enabled != self._saved_schedule[0]:
+            self.sw_scheduled.setChecked(cfg.scheduled_enabled)
+        if cfg.interval_minutes != self._saved_schedule[1]:
+            self.step_interval.setValue(cfg.interval_minutes)
+        self._saved_schedule = cfg.scheduled_enabled, cfg.interval_minutes
         self._refresh_sources_tree()
         self._refresh_autostart_ui()
         self._refresh_summary_hints()
@@ -1181,7 +1228,11 @@ class MainWindow(QWidget):
         self.status_dot.set_level(level)
 
     def _set_detail(self, text: str) -> None:
-        self.detail_label.setText(text)
+        self.detail_label.setToolTip(text)
+        available = self.WINDOW_WIDTH - 76 - self.status_label.sizeHint().width()
+        self.detail_label.setText(self.detail_label.fontMetrics().elidedText(
+            text.replace('\n', ' · '), Qt.ElideRight, max(0, available)
+        ))
 
     # ------------------------------------------------------------------
     # 同步状态事件
@@ -1212,18 +1263,21 @@ class MainWindow(QWidget):
                 level = "warn"
         else:
             level = "error"
-        self._set_status(result.headline(), level)
-        self._set_detail(result.detail())
+        if level == 'error':
+            headline = '同步失败'
+            summary = result.error or result.outcome.error or '详情见日志'
+        elif level == 'warn':
+            headline = '未校准'
+            summary = f'偏差 {format_offset(result.best.offset)}  ·  {result.error}'
+        else:
+            headline = '时间已校准' if result.applied else '仅检测'
+            metric = '修正' if result.applied else '偏差'
+            summary = f'{result.best.display()}  ·  {metric} {format_offset(result.best.offset)}'
+        self._set_status(headline, level)
+        self._set_detail(summary)
+        self.detail_label.setToolTip(f"{summary}\n{result.detail()}")
         for item in result.outcome.results:
-            key = _source_key((item.host, item.port))
-            if item.ok:
-                self._source_status[key] = (
-                    f"正常 · 延迟 {format_ms(item.delay)} · 偏差 {format_offset(item.offset)}"
-                )
-            elif item.error == COLLECT_WINDOW_ERROR:
-                self._source_status[key] = "未等待（已有更快来源响应）"
-            else:
-                self._source_status[key] = f"失败：{item.error or '未知错误'}"
+            self._source_status[_source_key((item.host, item.port))] = item
         self._refresh_sources_tree()
 
     def set_progress(self, message: str) -> None:
@@ -1269,17 +1323,11 @@ class MainWindow(QWidget):
         self.test_btn.setText("测试全部")
         ok_count = 0
         for item in results or []:
-            key = _source_key((item.host, item.port))
-            if item.ok:
-                ok_count += 1
-                self._source_status[key] = (
-                    f"正常 · 延迟 {format_ms(item.delay)} · 偏差 {format_offset(item.offset)}"
-                )
-            else:
-                self._source_status[key] = f"失败：{item.error or '未知错误'}"
+            ok_count += int(item.ok)
+            self._source_status[_source_key((item.host, item.port))] = item
         self._refresh_sources_tree()
         if results:
-            self._set_detail(f"时间源测试完成：{ok_count}/{len(results)} 正常（结果已更新到列表）")
+            self._set_detail(f'时间源测试：{ok_count}/{len(results)} 正常')
 
     # ------------------------------------------------------------------
     # 时间源操作
@@ -1293,20 +1341,17 @@ class MainWindow(QWidget):
         item = self.source_tree.itemAt(pos)
         if item is None:
             return
-        self.source_tree.setCurrentItem(item)
-        self._update_source_buttons()
-        menu = self._style_menu(QMenu(self))
-        edit_action = menu.addAction("编辑…")
-        toggle_action = menu.addAction("启用 / 禁用")
-        menu.addSeparator()
-        delete_action = menu.addAction("删除")
-        chosen = menu.exec(self.source_tree.viewport().mapToGlobal(pos))
-        if chosen is edit_action:
-            self._edit_source()
-        elif chosen is toggle_action:
-            self._toggle_source()
-        elif chosen is delete_action:
-            self._delete_source()
+        self._open_source_actions(self.source_tree.indexOfTopLevelItem(item), pos)
+
+    def _open_source_actions(self, index: int, pos: QPoint | None = None) -> None:
+        tree = self.source_tree
+        item = tree.topLevelItem(index)
+        tree.setCurrentItem(item)
+        item.setSelected(True)
+        if pos is None:
+            pos = tree.visualItemRect(item).bottomRight()
+            pos.setX(tree.viewport().width() - self.source_menu.sizeHint().width())
+        self.source_menu.popup(tree.viewport().mapToGlobal(pos))
 
     def _add_source(self) -> None:
         sources = list(self.app.config.sources)
@@ -1370,6 +1415,8 @@ class MainWindow(QWidget):
     # 设置操作
     # ------------------------------------------------------------------
     def _on_apply_settings(self) -> None:
+        if self.sw_scheduled.isChecked() and self.daily_btn.isChecked():
+            return
         saved = self.app.apply_settings(
             rounds=int(self.step_rounds.value()),
             timeout=float(self.step_timeout.value()),
@@ -1381,7 +1428,7 @@ class MainWindow(QWidget):
             dry_run=bool(self.sw_dry_run.isChecked()),
         )
         if saved:
-            self._set_detail("设置已保存并生效。")
+            self.settings_feedback.setText('设置已保存并生效')
 
     def _on_restore_defaults(self) -> None:
         if not ask_confirm(
@@ -1394,12 +1441,14 @@ class MainWindow(QWidget):
         self.step_rounds.setValue(2)
         self.step_timeout.setValue(2.0)
         self.step_interval.setValue(30)
+        self._select_mode(False)
+        self.time_edit.setTime(QTime(9, 0))
         self.sw_scheduled.setChecked(True)
         self.sw_dry_run.setChecked(False)
         self.sw_sync_on_start.setChecked(True)
         self.sw_minimize.setChecked(True)
         self.sw_notify.setChecked(True)
-        self._set_detail("已填入默认设置，点击「应用设置」后生效。")
+        self.settings_feedback.setText('默认值待应用')
 
     def _on_elevate(self) -> None:
         self.app.restart_as_admin()

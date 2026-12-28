@@ -28,10 +28,10 @@ DARK: Theme = {
     # 文本
     "text": "#EDEDEF",
     "text_secondary": "#A8A9B3",
-    "text_muted": "#7E7F8A",
+    "text_muted": "#ACACB4",
     "text_disabled": "rgba(237, 237, 239, 0.34)",
     "subtitle": "#8E909B",
-    "hint": "#7E7F8A",
+    "hint": "#A1A1AA",
     "section": "#C9CAD2",
     "detail": "#B5B6C0",
     "error_inline": "#FCA5A5",
@@ -112,7 +112,7 @@ DARK: Theme = {
     "tree_hover_bg": "rgba(255, 255, 255, 0.045)",
     "tree_selected_bg": "rgba(255, 255, 255, 0.09)",
     "tree_selected_text": "#FFFFFF",
-    "tree_header_text": "#7E7F8A",
+    "tree_header_text": "#A1A1AA",
     "tree_disabled_text": "#63646E",
     "scrollbar": "rgba(255, 255, 255, 0.16)",
     "scrollbar_hover": "rgba(255, 255, 255, 0.28)",
@@ -134,12 +134,12 @@ DARK: Theme = {
     "badge_user_fg": "#FCD34D",
     "badge_user_border": "rgba(251, 191, 36, 0.25)",
     # 滑动开关
-    "switch_off": "rgba(255, 255, 255, 0.14)",
-    "switch_off_border": "rgba(255, 255, 255, 0.10)",
+    "switch_off": "#505158",
+    "switch_off_border": "#606167",
     "switch_on": "#3B82F6",
-    "switch_on_disabled": "rgba(59, 130, 246, 0.35)",
+    "switch_on_disabled": "#38517A",
     "switch_knob": "#FFFFFF",
-    "switch_disabled_knob": "rgba(255, 255, 255, 0.55)",
+    "switch_disabled_knob": "#A1A1AA",
 }
 
 LIGHT: Theme = {
@@ -154,10 +154,10 @@ LIGHT: Theme = {
     "dialog_border": "#C9CED6",
     "text": "#1F2328",
     "text_secondary": "#4B5563",
-    "text_muted": "#8A919C",
+    "text_muted": "#616975",
     "text_disabled": "rgba(31, 35, 40, 0.32)",
     "subtitle": "#6B7280",
-    "hint": "#8A919C",
+    "hint": "#626B78",
     "section": "#374151",
     "detail": "#4B5563",
     "error_inline": "#DC2626",
@@ -227,7 +227,7 @@ LIGHT: Theme = {
     "tree_hover_bg": "rgba(15, 23, 42, 0.04)",
     "tree_selected_bg": "#E8F0FE",
     "tree_selected_text": "#1F2328",
-    "tree_header_text": "#8A919C",
+    "tree_header_text": "#626B78",
     "tree_disabled_text": "#A1A7B3",
     "scrollbar": "rgba(15, 23, 42, 0.18)",
     "scrollbar_hover": "rgba(15, 23, 42, 0.32)",
@@ -249,9 +249,9 @@ LIGHT: Theme = {
     "switch_off": "#D1D5DB",
     "switch_off_border": "#C4C9D2",
     "switch_on": "#2563EB",
-    "switch_on_disabled": "rgba(37, 99, 235, 0.35)",
+    "switch_on_disabled": "#AFC5EE",
     "switch_knob": "#FFFFFF",
-    "switch_disabled_knob": "rgba(255, 255, 255, 0.70)",
+    "switch_disabled_knob": "#F0F0F2",
 }
 
 THEMES: dict[str, Theme] = {"dark": DARK, "light": LIGHT}
@@ -305,20 +305,20 @@ QLabel[role="dialog-title"] { color: $text; font-size: 15px; font-weight: 700; }
 QLabel[role="subtitle"] { color: $subtitle; font-size: 12px; }
 QLabel[role="muted"] { color: $text_muted; font-size: 12px; }
 QLabel[role="hint"] { color: $hint; font-size: 11px; }
-QLabel[role="section"] { color: $section; font-size: 12px; font-weight: 700; }
-QLabel[role="headline"] { color: $headline_idle; font-size: 17px; font-weight: 700; }
+QLabel[role="section"] { color: $section; font-size: 13px; font-weight: 700; }
+QLabel[role="headline"] { color: $headline_idle; font-size: 13px; font-weight: 600; }
 QLabel[role="headline"][level="busy"] { color: $busy; }
 QLabel[role="headline"][level="ok"] { color: $ok; }
 QLabel[role="headline"][level="info"] { color: $info; }
-QLabel[role="headline"][level="warn"] { color: $warn; }
+QLabel[role="headline"][level="warn"] { color: $text; }
 QLabel[role="headline"][level="error"] { color: $error; }
 QLabel[role="detail"] { color: $detail; font-size: 12px; }
 QLabel[role="dialog-body"] { color: $detail; font-size: 13px; }
-QLabel[role="clock"] { color: $headline_idle; font-family: "Consolas", "Cascadia Mono", monospace; font-size: 20px; font-weight: 700; }
-QLabel[role="date"] { color: $text_muted; font-size: 11px; }
+QLabel[role="clock"] { color: $headline_idle; font-family: "Segoe UI", sans-serif; font-size: 39px; font-weight: 600; }
+QLabel[role="date"] { color: $text_muted; font-size: 13px; }
 QLabel[role="badge"] { font-size: 11px; font-weight: 600; padding: 2px 9px; border-radius: 9px; }
 QLabel[role="badge"][badge="admin"] { background: $badge_admin_bg; color: $badge_admin_fg; border: 1px solid $badge_admin_border; }
-QLabel[role="badge"][badge="user"] { background: $badge_user_bg; color: $badge_user_fg; border: 1px solid $badge_user_border; }
+QLabel[role="badge"][badge="user"] { color: $text_muted; }
 QLabel[role="error-inline"] { color: $error_inline; font-size: 12px; }
 QLabel[role="stepper-value"] { color: $stepper_value_text; font-size: 13px; font-weight: 600; }
 
@@ -345,7 +345,7 @@ QPushButton[variant="titlebar"] { background: transparent; border: none; color: 
 QPushButton[variant="titlebar"]:hover { background: $titlebar_hover_bg; color: $titlebar_hover_text; }
 QPushButton[variant="close"] { background: transparent; border: none; color: $titlebar_text; border-radius: 7px; padding: 0; font-size: 12px; }
 QPushButton[variant="close"]:hover { background: $close_hover_bg; color: #FFFFFF; }
-QPushButton[variant="segment"] { background: transparent; border: none; color: $segment_text; border-radius: 8px; padding: 5px 20px; font-weight: 600; }
+QPushButton[variant="segment"] { background: transparent; border: none; color: $segment_text; border-radius: 7px; padding: 0 10px; font-weight: 600; }
 QPushButton[variant="segment"]:hover { color: $segment_hover_text; background: transparent; }
 QPushButton[variant="segment"]:checked { background: $segment_active_bg; color: $segment_active_text; }
 QPushButton[variant="stepper"] { background: transparent; border: none; color: $stepper_btn_text; border-radius: 6px; padding: 0; font-size: 15px; font-weight: 700; }
@@ -354,10 +354,18 @@ QPushButton[variant="stepper"]:disabled { color: $text_disabled; background: tra
 
 QLineEdit { background: $input_bg; border: 1px solid $input_border; border-radius: 8px; padding: 7px 10px; color: $input_text; selection-background-color: $selection_bg; selection-color: $selection_text; }
 QLineEdit:focus { border: 1px solid $input_focus_border; background: $input_focus_bg; }
-QLineEdit::placeholder { color: $placeholder; }
+QTimeEdit, QSpinBox { background: $input_bg; border: 1px solid $input_border; border-radius: 7px; padding: 3px 6px; color: $input_text; selection-background-color: $selection_bg; selection-color: $selection_text; }
+QTimeEdit:focus, QSpinBox:focus { border-color: $input_focus_border; }
+QTimeEdit { font-family: "Segoe UI"; font-size: 15px; font-weight: 600; }
+QPushButton[variant="nav"] { color: $text_secondary; text-align: left; padding: 0 12px; border: 1px solid $card_border; background: $card_bg; }
+QPushButton[variant="nav"]:hover { background: $tree_hover_bg; }
+QPushButton[variant="compact"] { color: $text_secondary; border: none; background: transparent; padding: 0 8px; }
+QPushButton[variant="compact"]:hover { background: $tree_hover_bg; }
+QPushButton[variant="compact"]:disabled { color: $text_muted; }
+QPushButton:focus, QTreeWidget:focus { border: 1px solid $input_focus_border; }
 
 QTreeWidget { background: transparent; border: none; outline: 0; color: $tree_text; font-size: 13px; }
-QTreeWidget::item { padding: 8px 4px; border-radius: 7px; color: $tree_text; }
+QTreeWidget::item { height: 39px; padding: 0 6px; border-bottom: 1px solid $divider; }
 QTreeWidget::item:hover { background: $tree_hover_bg; }
 QTreeWidget::item:selected { background: $tree_selected_bg; color: $tree_selected_text; }
 QHeaderView { background: transparent; border: none; }
@@ -369,8 +377,11 @@ QScrollBar::handle:vertical:hover { background: $scrollbar_hover; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; width: 0; background: transparent; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
 
-QMenu { background-color: $menu_bg; border: 1px solid $menu_border; border-radius: 8px; padding: 5px; color: $menu_text; }
-QMenu::item { padding: 6px 24px 6px 12px; border-radius: 5px; font-size: 13px; background: transparent; }
+QMenu { background-color: $menu_bg; border: 1px solid $menu_border; border-radius: 11px; padding: 6px; color: $menu_text; }
+QMenu::item { padding: 8px 26px 8px 12px; border-radius: 6px; font-size: 13px; background: transparent; }
+QMenu#tray { min-width: 215px; }
+QMenu#tray::item { padding: 8px 24px 8px 32px; }
+QMenu#tray::item:disabled { padding: 6px 10px; color: $text_muted; font-size: 12px; }
 QMenu::item:selected { background: $menu_hover_bg; }
 QMenu::item:disabled { color: $menu_disabled; }
 QMenu::separator { height: 1px; background: $menu_separator; margin: 4px 8px; }

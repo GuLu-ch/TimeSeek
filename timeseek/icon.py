@@ -30,3 +30,30 @@ def load_icon():
     if png.exists():
         icon.addFile(str(png))
     return icon
+
+
+# Windows 10 / 11 自带的 Segoe MDL2 Assets 字形。按钮及菜单共用同一套线性图标。
+GLYPHS = {
+    'sync': '\ue895', 'settings': '\ue713', 'back': '\ue72b', 'add': '\ue710',
+    'more': '\ue712', 'close': '\ue8bb', 'minimize': '\ue921', 'clock': '\ue823',
+    'next': '\ue76c', 'log': '\ue8a5', 'folder': '\ue8b7', 'info': '\ue946',
+    'window': '\ue8a7', 'exit': '\ue7e8', 'test': '\ue9d9', 'calendar': '\ue787',
+    'light': '\ue706', 'dark': '\ue708', 'edit': '\ue70f', 'delete': '\ue74d',
+}
+
+
+def symbol(name: str, color: str, size: int = 15):
+    """以两倍分辨率绘制小图标，兼容高 DPI。"""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
+
+    pixmap = QPixmap(size * 2, size * 2)
+    pixmap.fill(Qt.transparent)
+    font = QFont('Segoe MDL2 Assets')
+    font.setPixelSize((size - 1) * 2)
+    with QPainter(pixmap) as painter:
+        painter.setFont(font)
+        painter.setPen(QColor(color))
+        painter.drawText(pixmap.rect(), Qt.AlignCenter, GLYPHS[name])
+    pixmap.setDevicePixelRatio(2)
+    return QIcon(pixmap)

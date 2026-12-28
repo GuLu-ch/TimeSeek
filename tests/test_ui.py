@@ -13,6 +13,7 @@ pytest.importorskip("PySide6")
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from timeseek import paths  # noqa: E402
+from timeseek import APP_NAME  # noqa: E402
 from timeseek import themes as themes_module  # noqa: E402
 from timeseek import ui as ui_module  # noqa: E402
 from timeseek.app import Application  # noqa: E402
@@ -254,7 +255,12 @@ class TestMainWindow:
         assert window.admin_badge.property("badge") == badge
         assert window.elevate_btn.isHidden() is application.admin
         assert "定时同步" in window.schedule_hint.text()
-        assert window.tab_sources_btn.isChecked()
+        assert window.stack.currentIndex() == 0
+        assert window.settings_btn.isHidden() is False
+        assert window.back_btn.isHidden() is True
+        assert window.source_count.text() == str(len(application.config.sources))
+        assert window.source_tree.columnCount() == 4
+        assert window.sync_btn.shortcut().toString() == "F5"
 
     def test_theme_toggle_updates_window_and_persists(self, ui_app):
         application, window = ui_app
@@ -263,13 +269,14 @@ class TestMainWindow:
         window.on_config_changed()
         assert window.theme_name == "light"
         assert window.theme["name"] == "light"
-        assert window.theme_btn.text() == "深色"
+        assert "深色" in window.theme_btn.toolTip()
+        assert not window.theme_btn.icon().isNull()
         assert current_theme()["name"] == "light"
 
         window._on_toggle_theme()  # 浅色 → 深色
         assert application.config.theme == "dark"
         assert window.theme_name == "dark"
-        assert window.theme_btn.text() == "浅色"
+        assert "浅色" in window.theme_btn.toolTip()
         assert current_theme()["name"] == "dark"
 
         window._on_toggle_theme()  # 深色 → 浅色
@@ -292,10 +299,44 @@ class TestMainWindow:
         _application, window = ui_app
         window._switch_tab(1)
         assert window.stack.currentIndex() == 1
-        assert window.tab_settings_btn.isChecked()
-        assert not window.tab_sources_btn.isChecked()
+        assert window.back_btn.isHidden() is False
+        assert window.settings_btn.isHidden() is True
+        assert window.title.text() == "设置"
         window._switch_tab(0)
         assert window.stack.currentIndex() == 0
+        assert window.back_btn.isHidden() is True
+        assert window.settings_btn.isHidden() is False
+        assert window.title.text() == APP_NAME
+
+    def test_open_schedule_shows_settings(self, ui_app):
+        _application, window = ui_app
+        window.open_schedule()
+        assert window.stack.currentIndex() == 1
+        assert window.sw_scheduled.hasFocus() or window.sw_scheduled.isEnabled()
+
+    def test_schedule_mode_switch_and_daily_preview(self, ui_app):
+        application, window = ui_app
+        window._switch_tab(1)
+        assert window.interval_btn.isChecked()
+        assert window.schedule_fields.currentIndex() == 0
+        window.step_interval.setValue(45)
+        window.daily_btn.click()
+        assert window.daily_btn.isChecked()
+        assert not window.interval_btn.isChecked()
+        assert window.schedule_fields.currentIndex() == 1
+        assert window.time_edit.time().toString("HH:mm") == "09:00"
+        assert "预览" in window.schedule_note.text()
+        # 每天定时目前仅为界面预览：不允许应用，也不会改动配置
+        assert window.apply_btn.isEnabled() is False
+        window._on_apply_settings()
+        assert application.config.interval_minutes != 45
+        window.interval_btn.click()
+        assert window.apply_btn.isEnabled() is True
+        window.sw_scheduled.setChecked(False)
+        assert window.schedule_controls.isEnabled() is False
+        assert "已关闭" in window.schedule_note.text()
+        window.sw_scheduled.setChecked(True)
+        assert window.schedule_controls.isEnabled() is True
 
     def test_status_levels_update_label_and_dot(self, ui_app):
         _application, window = ui_app
@@ -328,12 +369,16 @@ class TestMainWindow:
         window.on_sync_finished(result)
         assert window.sync_btn.isEnabled() is True
         assert window.sync_btn.text() == "立即同步"
-        assert "时间已校准" in window.status_label.text()
+        assert window.status_label.text() == "时间已校准"
         assert window.status_label.property("level") == "ok"
         assert "ntp.aliyun.com" in window.detail_label.text()
+        assert "修正 +30.0 ms" in window.detail_label.toolTip()
+        assert "第 1 轮成功" in window.detail_label.toolTip()
         item = window.source_tree.topLevelItem(0)
         assert item.text(0) == "ntp.aliyun.com"
-        assert item.text(1).startswith("正常")
+        assert item.text(1) == "20.0 ms"
+        assert item.text(2) == "+30.0 ms"
+        assert window.source_tree.itemWidget(item, 3) is not None
         assert application.scheduler is not None
 
     def test_sync_finished_failure_updates_tree(self, ui_app):
@@ -354,9 +399,10 @@ class TestMainWindow:
             finished_at=1_700_000_000.0,
         )
         window.on_sync_finished(result)
-        assert "同步失败" in window.status_label.text()
+        assert window.status_label.text() == "同步失败"
         assert window.status_label.property("level") == "error"
-        assert window.source_tree.topLevelItem(0).text(1) == "失败：请求超时"
+        assert window.source_tree.topLevelItem(0).text(1) == "超时"
+        assert "请求超时" in window.source_tree.topLevelItem(0).toolTip(1)
         assert window.sync_btn.isEnabled()
 
     def test_collect_window_error_is_neutral_in_tree(self, ui_app):
@@ -375,9 +421,10 @@ class TestMainWindow:
             finished_at=1_700_000_000.0,
         )
         window.on_sync_finished(result)
-        assert window.source_tree.topLevelItem(0).text(1).startswith("正常")
-        assert "未等待" in window.source_tree.topLevelItem(1).text(1)
+        assert window.source_tree.topLevelItem(0).text(1) == "20.0 ms"
+        assert window.source_tree.topLevelItem(1).text(1) == "未等待"
         assert window.status_label.property("level") == "info"
+        assert window.status_label.text() == "仅检测"
         assert window.detail_label.text()
 
     def test_probe_running_and_finished(self, ui_app):
@@ -394,9 +441,9 @@ class TestMainWindow:
         assert window.test_btn.isEnabled() is True
         assert window.test_btn.text() == "测试全部"
         assert "2/3 正常" in window.detail_label.text()
-        assert window.source_tree.topLevelItem(0).text(1).startswith("正常")
-        assert window.source_tree.topLevelItem(1).text(1) == "失败：请求超时"
-        assert window.source_tree.topLevelItem(2).text(1).startswith("正常")
+        assert window.source_tree.topLevelItem(0).text(1) == "20.0 ms"
+        assert window.source_tree.topLevelItem(1).text(1) == "超时"
+        assert window.source_tree.topLevelItem(2).text(1) == "30.0 ms"
 
     def test_apply_settings_from_widgets(self, ui_app, tmp_path):
         application, window = ui_app
@@ -418,7 +465,7 @@ class TestMainWindow:
         assert application.config.minimize_to_tray is False
         assert application.config.notify is False
         assert application.scheduler.running is False
-        assert "设置已保存并生效" in window.detail_label.text()
+        assert "已保存并生效" in window.settings_feedback.text()
         loaded = ConfigStore(tmp_path / "config.json").load()
         assert loaded.rounds == 4
         # 再切回定时同步开启
@@ -426,6 +473,22 @@ class TestMainWindow:
         window._on_apply_settings()
         assert application.scheduler.running is True
         assert "每 15 分钟" in window.schedule_hint.text()
+
+    def test_config_changed_keeps_unapplied_edits(self, ui_app):
+        application, window = ui_app
+        window._switch_tab(1)
+        window.step_rounds.setValue(7)
+        window.sw_notify.setChecked(False)
+        window.step_interval.setValue(20)  # 尚未应用
+        application.set_theme("dark")  # 触发 on_config_changed
+        window.on_config_changed()
+        assert window.step_rounds.value() == 7
+        assert window.sw_notify.isChecked() is False
+        assert window.step_interval.value() == 20
+        # 托盘修改间隔时同步到界面
+        application.set_interval(60)
+        window.on_config_changed()
+        assert window.step_interval.value() == 60
 
     def test_autostart_busy_and_finished(self, ui_app):
         application, window = ui_app
