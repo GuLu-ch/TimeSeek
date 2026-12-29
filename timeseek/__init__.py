@@ -1,6 +1,6 @@
 """TimeSeek —— 轻量 Windows 时间同步工具。"""
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 APP_NAME = "TimeSeek"
 APP_TITLE = "TimeSeek — 轻量 Windows 时间同步工具"
