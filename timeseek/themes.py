@@ -314,8 +314,8 @@ QLabel[role="headline"][level="warn"] { color: $text; }
 QLabel[role="headline"][level="error"] { color: $error; }
 QLabel[role="detail"] { color: $detail; font-size: 12px; }
 QLabel[role="dialog-body"] { color: $detail; font-size: 13px; }
-QLabel[role="clock"] { color: $headline_idle; font-family: "Segoe UI", sans-serif; font-size: 39px; font-weight: 600; }
-QLabel[role="date"] { color: $text_muted; font-size: 13px; }
+QLabel[role="clock"] { color: $headline_idle; font-family: "Segoe UI", sans-serif; font-size: 33px; font-weight: 600; }
+QLabel[role="date"] { color: $text_muted; font-size: 12px; }
 QLabel[role="badge"] { font-size: 11px; font-weight: 600; padding: 2px 9px; border-radius: 9px; }
 QLabel[role="badge"][badge="admin"] { background: $badge_admin_bg; color: $badge_admin_fg; border: 1px solid $badge_admin_border; }
 QLabel[role="badge"][badge="user"] { color: $text_muted; }
@@ -386,7 +386,7 @@ QMenu#tray::item:disabled { padding: 6px 10px; color: $text_muted; font-size: 12
 QMenu::item:selected { background: $menu_hover_bg; }
 QMenu::item:disabled { color: $menu_disabled; }
 QMenu::separator { height: 1px; background: $menu_separator; margin: 4px 8px; }
-QMenu::indicator { width: 16px; height: 16px; }
+QMenu::indicator { width: 0px; height: 0px; }
 
 QToolTip { background-color: $tooltip_bg; color: $tooltip_text; border: 1px solid $tooltip_border; padding: 4px 8px; border-radius: 6px; }
 """

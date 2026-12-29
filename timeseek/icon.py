@@ -39,7 +39,7 @@ GLYPHS = {
     'next': '\ue76c', 'log': '\ue8a5', 'folder': '\ue8b7', 'info': '\ue946',
     'window': '\ue8a7', 'exit': '\ue7e8', 'test': '\ue9d9', 'calendar': '\ue787',
     'light': '\ue706', 'dark': '\ue708', 'edit': '\ue70f', 'delete': '\ue74d',
-    'up': '\ue70e', 'down': '\ue70d', 'trash': '\ued60',
+    'up': '\ue70e', 'down': '\ue70d', 'trash': '\ued60', 'check': '\ue73e',
 }
 
 

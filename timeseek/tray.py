@@ -108,7 +108,6 @@ class TrayIcon:
         menu.addSeparator()
         self._autostart_action = self._add_command(menu, '开机自启', 'toggle_autostart')
         self._autostart_action.setCheckable(True)
-        self._icons[self._autostart_action] = 'calendar'
         menu.addSeparator()
         self._icons[self._add_command(menu, '退出', 'quit')] = 'exit'
         menu.aboutToShow.connect(self._refresh_menu)
@@ -118,11 +117,16 @@ class TrayIcon:
     def _refresh_menu(self) -> None:
         app = self._app
         theme = current_theme()
+        enabled = bool(app.autostart_enabled)
+        # 开机自启开启时：左侧显示绿色对勾图标，文字标注「已开启」，状态一目了然
+        self._icons[self._autostart_action] = 'check' if enabled else 'calendar'
+        self._autostart_action.setText('开机自启（已开启）' if enabled else '开机自启')
+        self._autostart_action.setChecked(enabled)
         for action, name in self._icons.items():
-            action.setIcon(symbol(name, theme['text_secondary']))
+            color = theme['ok'] if action is self._autostart_action and enabled else theme['text_secondary']
+            action.setIcon(symbol(name, color))
         self._sync_action.setEnabled(not app.syncing)
         self._sync_action.setText('同步中…' if app.syncing else '立即同步')
-        self._autostart_action.setChecked(app.autostart_enabled)
 
     # ------------------------------------------------------------------
     # 更新与通知

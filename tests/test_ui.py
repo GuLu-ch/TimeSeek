@@ -319,13 +319,15 @@ class TestMainWindow:
         application, window = ui_app
         window._switch_tab(1)
         assert window.interval_btn.isChecked()
-        assert window.schedule_fields.currentIndex() == 0
+        assert window.interval_page.isHidden() is False
+        assert window.daily_page.isHidden() is True
         assert application.config.schedule_mode == "interval"
         window.step_interval.editor.setValue(45)
         window.daily_btn.click()
         assert window.daily_btn.isChecked()
         assert not window.interval_btn.isChecked()
-        assert window.schedule_fields.currentIndex() == 1
+        assert window.interval_page.isHidden() is True
+        assert window.daily_page.isHidden() is False
         assert window.time_field.editor.time().toString("HH:mm") == "09:00"
         assert window.apply_btn.isEnabled() is True
 
@@ -417,15 +419,25 @@ class TestMainWindow:
             window.add_time_btn.click()
         assert window.daily_rows.count() == 7
         assert window.daily_count.text() == "7/16"
-        # 窗口尺寸与滚动区高度保持不变：列表在固定高度的滚动区内部滚动
+        # 添加时刻时窗口尺寸与滚动区高度保持不变：列表在固定高度的滚动区内部滚动
         assert (window.width(), window.height()) == (width, height)
         assert window.daily_scroll.height() == scroll_height == 82
         assert window.daily_scroll.widget() is window.daily_rows.parentWidget()
+        # 切回主页：主页尺寸紧凑且固定（5 行时间源高度），不受每天定时列表影响
         window._switch_tab(0)
-        assert (window.width(), window.height()) == (width, height)
+        home_size = (window.width(), window.height())
+        assert home_size[1] < height
+        assert window.source_tree.parentWidget().height() == 28 + 5 * 39 + 6
         window._switch_tab(1)
+        assert (window.width(), window.height()) == (width, height)  # 回到每天定时仍贴合内容
         window.interval_btn.click()
+        interval_size = (window.width(), window.height())
+        # 按间隔模式不再为每天定时预留空白，明显比每天定时页矮
+        assert interval_size[1] < height
+        window.daily_btn.click()
         assert (window.width(), window.height()) == (width, height)
+        window._switch_tab(0)
+        assert (window.width(), window.height()) == home_size
 
     def test_about_dialog_shows_version_author_without_paths(self, ui_app, monkeypatch):
         _application, window = ui_app
@@ -459,8 +471,10 @@ class TestMainWindow:
         monkeypatch.setattr(application, "start_sync", lambda trigger="manual": started.append(trigger))
         window._on_sync_clicked()
         assert len(asked) == 1
-        assert "管理员" in asked[0][0][1]
-        assert asked[0][1]["ok_text"] == "以管理员身份运行"
+        assert "管理员权限" in asked[0][0][1]
+        assert "以管理员身份启动" in asked[0][0][2]
+        assert asked[0][1]["ok_text"] == "以管理员身份启动"
+        assert asked[0][1]["cancel_text"] == "取消"
         assert restarted == [True]
         assert started == []
 

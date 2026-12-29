@@ -831,11 +831,21 @@ class MainWindow(QWidget):
         self.stack.addWidget(self._build_sources_page())
         self.stack.addWidget(self._build_settings_page())
         outer.addWidget(self.stack, 1)
-        # 固定窗口高度：按两页中较高者一次算定，之后列表增减、切换模式都不再改变窗口尺寸
-        content_height = self.stack.sizeHint().height()
-        self.setFixedSize(self.WINDOW_WIDTH, max(self.WINDOW_HEIGHT, content_height + 61))
+        self._home_height = self.stack.widget(0).sizeHint().height()
         self.sync_btn.setShortcut('F5')
         self._switch_tab(0)
+
+    def _fit_height(self) -> None:
+        """窗口高度贴合当前内容：主页固定 5 行列表，设置页按按间隔 / 每天定时分别取紧凑高度。"""
+        if self.stack.currentIndex() == 0:
+            content = self._home_height
+        elif self.daily_btn.isChecked():
+            content = self._settings_interval_height + self._settings_extra
+        else:
+            content = self._settings_interval_height
+        screen = QApplication.primaryScreen()
+        available = screen.availableGeometry().height() - 40 if screen is not None else 900
+        self.setFixedSize(self.WINDOW_WIDTH, max(420, min(available, content + 61)))
 
     def _icon_button(self, name, tooltip, slot, *, variant='titlebar'):
         button = _make_button('', variant, height=30)
@@ -883,9 +893,10 @@ class MainWindow(QWidget):
         card = QWidget()
         layout = QVBoxLayout(card)
         layout.setContentsMargins(4, 0, 4, 0)
-        layout.setSpacing(10)
+        layout.setSpacing(8)
 
         top = QHBoxLayout()
+        top.setSpacing(8)
         clock_col = QVBoxLayout()
         clock_col.setSpacing(0)
         self.clock_label = _make_label("--:--:--", "clock")
@@ -895,11 +906,11 @@ class MainWindow(QWidget):
         top.addLayout(clock_col)
         top.addStretch()
         actions = QVBoxLayout()
-        actions.setSpacing(3)
-        self.sync_btn = _make_button('立即同步', 'primary', height=38, min_width=124)
+        actions.setSpacing(2)
+        self.sync_btn = _make_button('立即同步', 'primary', height=36, min_width=122)
         self.sync_btn.setToolTip('立即同步 (F5)')
         self.sync_btn.clicked.connect(self._on_sync_clicked)
-        self.elevate_btn = _make_button('以管理员身份运行', 'link', height=23)
+        self.elevate_btn = _make_button('以管理员身份运行', 'link', height=22)
         self.elevate_btn.clicked.connect(self._on_elevate)
         actions.addWidget(self.sync_btn)
         actions.addWidget(self.elevate_btn)
@@ -921,11 +932,11 @@ class MainWindow(QWidget):
     def _build_sources_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 14, 0, 0)
-        layout.setSpacing(9)
+        layout.setContentsMargins(0, 12, 0, 0)
+        layout.setSpacing(8)
         layout.addWidget(self._build_status_card())
-        layout.addSpacing(3)
-        self.schedule_hint = _make_button('', 'nav', height=38)
+        layout.addSpacing(2)
+        self.schedule_hint = _make_button('', 'nav', height=34)
         self._symbols.append((self.schedule_hint, 'clock'))
         self.schedule_arrow = QLabel(self.schedule_hint)
         self.schedule_arrow.setAttribute(Qt.WA_TransparentForMouseEvents)
@@ -954,6 +965,8 @@ class MainWindow(QWidget):
 
         table_card = QFrame()
         table_card.setProperty("role", "panel")
+        # 固定显示 5 行时间源（表头 28 + 5 × 39 行高 + 上下边距），更多来源在列表内滚动
+        table_card.setFixedHeight(28 + 5 * 39 + 6)
         table_layout = QVBoxLayout(table_card)
         table_layout.setContentsMargins(7, 2, 7, 3)
         self.source_tree = QTreeWidget()
@@ -973,6 +986,7 @@ class MainWindow(QWidget):
         for column, width in ((1, 88), (2, 102), (3, 36)):
             self.source_tree.setColumnWidth(column, width)
         self.source_tree.setEditTriggers(QTreeWidget.NoEditTriggers)
+        self.source_tree.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.source_tree.itemDoubleClicked.connect(lambda *_: self._edit_source())
         self.source_tree.itemSelectionChanged.connect(self._update_source_buttons)
         self.source_tree.customContextMenuRequested.connect(self._on_tree_context_menu)
@@ -982,7 +996,8 @@ class MainWindow(QWidget):
         self.source_menu.addSeparator()
         self.btn_delete = self.source_menu.addAction('删除…', self._delete_source)
         table_layout.addWidget(self.source_tree)
-        layout.addWidget(table_card, 1)
+        layout.addWidget(table_card)
+        layout.addStretch(1)
         layout.addWidget(self._build_footer())
         return page
 
@@ -1041,15 +1056,9 @@ class MainWindow(QWidget):
         self._symbols.append((self.add_time_btn, 'add'))
         self.add_time_btn.clicked.connect(self._add_daily_time)
         add_row.addWidget(self.add_time_btn)
+        self.daily_count = _make_label(f'0/{MAX_DAILY_TIMES}', 'hint')
+        add_row.addWidget(self.daily_count)
         daily.addLayout(add_row)
-        list_header = QHBoxLayout()
-        list_header.setContentsMargins(0, 2, 0, 0)
-        list_header.addWidget(_make_label('已添加时刻', 'hint'))
-        self.daily_count = _make_label('0', 'hint')
-        list_header.addWidget(self.daily_count)
-        list_header.addStretch(1)
-        list_header.addWidget(_make_label('列表可滚动，最多 16 个', 'hint'))
-        daily.addLayout(list_header)
         # 固定高度的滚动区：约显示两条，添加更多时内部滚动，不会把窗口撑高
         self.daily_scroll = QScrollArea()
         self.daily_scroll.setObjectName('dailyScroll')
@@ -1068,9 +1077,16 @@ class MainWindow(QWidget):
         self.daily_scroll.setWidget(container)
         daily.addWidget(self.daily_scroll)
 
-        self.schedule_fields = QStackedWidget()
-        self.schedule_fields.addWidget(interval_page)
-        self.schedule_fields.addWidget(daily_page)
+        # 只显示当前模式的控件，按间隔模式不再为每天定时预留空白
+        self.interval_page = interval_page
+        self.daily_page = daily_page
+        self.schedule_fields = QWidget()
+        fields_layout = QVBoxLayout(self.schedule_fields)
+        fields_layout.setContentsMargins(0, 0, 0, 0)
+        fields_layout.setSpacing(0)
+        fields_layout.addWidget(interval_page)
+        fields_layout.addWidget(daily_page)
+        daily_page.hide()
         schedule.addWidget(self.schedule_fields)
         automatic.addWidget(self.schedule_controls)
         self._daily_times: list[str] = []
@@ -1123,7 +1139,15 @@ class MainWindow(QWidget):
         save_row.addWidget(self.settings_feedback)
         save_row.addWidget(self.apply_btn)
         layout.addLayout(save_row)
+        # 在两种模式都可见时测量：含每天定时列表的完整高度，以及列表比「按间隔」多出的高度
+        self.interval_page.setVisible(True)
+        self.daily_page.setVisible(True)
+        self._settings_extra = max(
+            0, self.daily_page.sizeHint().height() - self.interval_page.sizeHint().height()
+        )
         self._select_mode(False)
+        # 按间隔模式下的自然高度（此时每天定时列表隐藏，不含多余空白）
+        self._settings_interval_height = page.sizeHint().height()
         return page
 
     @staticmethod
@@ -1139,8 +1163,11 @@ class MainWindow(QWidget):
     def _select_mode(self, daily: bool) -> None:
         self.interval_btn.setChecked(not daily)
         self.daily_btn.setChecked(daily)
-        self.schedule_fields.setCurrentIndex(int(daily))
+        self.interval_page.setVisible(not daily)
+        self.daily_page.setVisible(daily)
         self._update_schedule_preview()
+        if self.stack.currentIndex() == 1:
+            self._fit_height()
 
     def _update_schedule_preview(self) -> None:
         enabled = self.sw_scheduled.isChecked()
@@ -1240,6 +1267,7 @@ class MainWindow(QWidget):
         self.settings_btn.setVisible(index == 0)
         self.back_btn.setVisible(index == 1)
         self.title.setText('设置' if index else APP_NAME)
+        self._fit_height()
 
     # ------------------------------------------------------------------
     # 配置读写与界面刷新
@@ -1419,8 +1447,8 @@ class MainWindow(QWidget):
             if ask_confirm(
                 self._dialog_parent(),
                 '需要管理员权限',
-                '校准系统时间需要管理员权限。\n点击「以管理员身份运行」将在授权后重新启动 TimeSeek。',
-                ok_text='以管理员身份运行',
+                '修改系统时间需要以管理员身份启动 TimeSeek。\n是否立即以管理员身份重新启动？',
+                ok_text='以管理员身份启动',
                 cancel_text='取消',
                 kind='warn',
             ):
