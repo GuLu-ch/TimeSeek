@@ -41,6 +41,7 @@ def query_http_time(
     timeout: float = 5.0,
     *,
     opener: Callable[..., Any] | None = None,
+    clock: Callable[[], float] = time.time,
 ) -> NtpResult:
     """向 ``url`` 发送 HEAD 请求，用 ``Date`` 头估算时间偏差。
 
@@ -48,11 +49,11 @@ def query_http_time(
     """
     open_request = opener or urllib.request.urlopen
     request = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "TimeSeek/1.0"})
-    t1 = time.time()
+    t1 = clock()
     try:
         with open_request(request, timeout=timeout) as response:
             date_header = response.headers.get("Date")
-            t4 = time.time()
+            t4 = clock()
     except NtpError:
         raise
     except Exception as exc:  # noqa: BLE001 - urllib 抛出的异常类型多样

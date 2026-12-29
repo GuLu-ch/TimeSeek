@@ -36,22 +36,18 @@ def test_query_http_time_computes_offset():
 
     class FakeTime:
         def __init__(self):
-            self.now = real
             self.calls = 0
 
-        def time(self):
+        def __call__(self):
             self.calls += 1
-            return self.now + (0.2 if self.calls > 1 else 0.0)
+            return real + (0.2 if self.calls > 1 else 0.0)
 
-    import timeseek.http_time as module
-
-    fake = FakeTime()
-    original = module.time.time
-    module.time.time = fake.time
-    try:
-        result = query_http_time("https://example.test", 2.0, opener=lambda req, timeout: _FakeResponse({"Date": header}))
-    finally:
-        module.time.time = original
+    result = query_http_time(
+        "https://example.test",
+        2.0,
+        opener=lambda req, timeout: _FakeResponse({"Date": header}),
+        clock=FakeTime(),
+    )
     assert result.host == "https://example.test"
     assert result.port == 443
     assert result.stratum == HTTP_STRATUM
