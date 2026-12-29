@@ -709,34 +709,6 @@ class TestMainWindow:
         window.on_config_changed()
         assert window.sw_http_fallback.isChecked() is False
 
-    def test_w32time_ui_states(self, ui_app, monkeypatch):
-        from timeseek import w32time
-
-        _application, window = ui_app
-        window._switch_tab(1)
-        window.set_w32time_busy(True)
-        assert window.w32time_btn.isEnabled() is False
-        assert window.w32time_btn.text() == "正在修复…"
-        window.set_w32time_busy(False)
-        ok_status = w32time.W32TimeStatus(registered=True, state="RUNNING", start_type="AUTO", sync_type="NTP", ntp_server="ntp.aliyun.com,0x8")
-        window.on_w32time_status(ok_status)
-        assert "运行正常" in window.w32time_status_label.text()
-        bad = w32time.W32TimeStatus(registered=True, state="STOPPED", start_type="DISABLED", sync_type="NoSync")
-        captured = {}
-        monkeypatch.setattr(ui_module, "show_message", lambda *a, **k: captured.update(title=a[1], text=a[2]))
-        window.on_w32time_repaired(False, "服务未运行", bad)
-        assert "需要修复" in window.w32time_status_label.text()
-        assert "未运行" in window.w32time_hint.text()
-        assert captured["title"] == "Windows 时间服务修复未完成"
-        assert window.w32time_btn.isEnabled() is True
-
-    def test_w32time_button_requests_repair(self, ui_app, monkeypatch):
-        application, window = ui_app
-        requests = []
-        monkeypatch.setattr(application, "request_repair_w32time", lambda: requests.append(True) or True)
-        window.w32time_btn.click()
-        assert requests == [True]
-
     def test_apply_settings_from_widgets(self, ui_app, tmp_path):
         application, window = ui_app
         window.step_rounds.setValue(4)

@@ -374,8 +374,9 @@ TimeSeek/
     - 每天定时时刻的删除按钮改为 × 图标，点击后先弹窗确认再删除；
     - 优化 Tooltip 样式（内边距 6×10、12px 字号、圆角 7px）。
 
-20. **稳定性增强：HTTP 时间兜底 + Windows 时间服务一键修复（v1.2.0）**：
+20. **稳定性增强：HTTP 时间兜底（v1.2.0）**：
     - 新增 `http_time.py`：`query_http_time()` 通过 HTTPS HEAD 请求的 `Date` 头估算偏差（以请求往返中间时刻近似本机时间）；`sync_time()` 在 `http_fallback` 开启且所有轮次失败后，依次尝试百度 / 阿里云 / 腾讯 / 微软站点，首个成功即作为低精度结果返回（`SourceResult.low_precision=True`，`display()` 标注「HTTP 兜底」）；界面、通知与日志均标注兜底来源；
-    - 新增 `w32time.py`：`read_status()` 解析 `sc query/qc` 与注册表（Type、NtpServer、MaxPos/NegPhaseCorrection、域成员身份），`issues` 给出可读问题；`repair()` 依次执行注册、自动启动、配置 `manualpeerlist` 与 86400 秒校正阈值、重启服务、`/resync /force`，并返回逐步报告；
-    - 应用层：`Application.refresh_w32time_status()`（后台线程）、`request_repair_w32time()`（管理员直接执行，否则通过 `--repair-w32time` 提权辅助进程），事件 `w32time_status / w32time_busy / w32time_repaired`；设置页新增「Windows 时间服务」卡片（状态、问题提示、一键修复按钮）与「NTP 全部失败时使用网络时间兜底」开关；
-    - 配置新增 `http_fallback`（默认开启）。
+    - 配置新增 `http_fallback`（默认开启），设置页提供开关。
+
+21. **移除 Windows 时间服务一键修复（v1.2.1）**：
+    - 删除 `w32time.py`、设置页「Windows 时间服务」卡片与 `--repair-w32time` 命令行参数；TimeSeek 不再读取或修改 w32time 的状态与配置，保持设置页紧凑；HTTP 时间兜底保留。

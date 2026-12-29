@@ -435,55 +435,6 @@ class TestConfigMutations:
         assert app.config.http_fallback is False
         assert ConfigStore(tmp_path / "config.json").load().http_fallback is False
 
-    def test_repair_w32time_as_admin(self, app, monkeypatch):
-        reports = []
-        monkeypatch.setattr(app_module.w32time, "repair", lambda: (reports.append(True) or (True, ["服务已启动"])))
-        monkeypatch.setattr(app_module.w32time, "read_status", lambda: app_module.w32time.W32TimeStatus(registered=True, state="RUNNING", start_type="AUTO"))
-        app.admin = True
-        assert app.request_repair_w32time() is True
-        events = drain_events(app, until_kind="w32time_repaired")
-        ok, report, status = events[-1][1], events[-1][2], events[-1][3]
-        assert ok is True and "服务已启动" in report
-        assert status.state == "RUNNING"
-        assert app.w32time_status is not None
-        assert app._w32time_busy is False
-        # 再次请求时不会重复启动
-        assert app.request_repair_w32time() is True
-
-    def test_repair_w32time_non_admin_uses_elevation(self, app, monkeypatch):
-        app.admin = False
-        monkeypatch.setattr(
-            app_module,
-            "run_elevated",
-            lambda args, wait=False, timeout_ms=60000: (True, 0, "") if args == ["--repair-w32time"] and wait else (False, None, "bad"),
-        )
-        monkeypatch.setattr(app_module.w32time, "read_status", lambda: app_module.w32time.W32TimeStatus(registered=True, state="RUNNING", start_type="AUTO"))
-        assert app.request_repair_w32time() is True
-        events = drain_events(app, until_kind="w32time_repaired")
-        assert events[-1][1] is True
-        assert "管理员授权" in events[-1][2]
-
-    def test_repair_w32time_elevation_cancelled(self, app, monkeypatch):
-        app.admin = False
-        monkeypatch.setattr(app_module, "run_elevated", lambda args, wait=False, timeout_ms=60000: (False, None, "用户取消了管理员授权"))
-        monkeypatch.setattr(app_module.w32time, "read_status", lambda: app_module.w32time.W32TimeStatus())
-        assert app.request_repair_w32time() is True
-        events = drain_events(app, until_kind="w32time_repaired")
-        assert events[-1][1] is False
-        assert "取消" in events[-1][2]
-
-    def test_cli_repair_w32time(self, monkeypatch):
-        monkeypatch.setattr(app_module.w32time, "repair", lambda: (True, ["服务已启动"]))
-        assert app_module.main(["--repair-w32time"]) == 0
-        monkeypatch.setattr(app_module.w32time, "repair", lambda: (False, ["失败"]))
-        assert app_module.main(["--repair-w32time"]) == 1
-
-    def test_refresh_w32time_status_emits_event(self, app):
-        app.refresh_w32time_status()
-        events = drain_events(app, until_kind="w32time_status")
-        assert events[-1][0] == "w32time_status"
-        assert isinstance(events[-1][1], app_module.w32time.W32TimeStatus)
-
     def test_set_theme_persists_and_validates(self, app, tmp_path):
         app.set_theme("light")
         assert app.config.theme == "light"
