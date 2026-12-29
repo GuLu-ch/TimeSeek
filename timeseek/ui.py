@@ -614,9 +614,14 @@ def show_message(parent: QWidget | None, title: str, text: str, kind: str = "inf
 
 
 def ask_confirm(
-    parent: QWidget | None, title: str, text: str, ok_text: str = "确定", kind: str = "warn"
+    parent: QWidget | None,
+    title: str,
+    text: str,
+    ok_text: str = "确定",
+    cancel_text: str = "取消",
+    kind: str = "warn",
 ) -> bool:
-    dialog = ConfirmDialog(parent, title, text, ok_text=ok_text, kind=kind)
+    dialog = ConfirmDialog(parent, title, text, ok_text=ok_text, cancel_text=cancel_text, kind=kind)
     return dialog.exec() == QDialog.Accepted
 
 
@@ -991,10 +996,10 @@ class MainWindow(QWidget):
         self.source_tree.itemSelectionChanged.connect(self._update_source_buttons)
         self.source_tree.customContextMenuRequested.connect(self._on_tree_context_menu)
         self.source_menu = self._style_menu(QMenu(self))
-        self.btn_edit = self.source_menu.addAction('编辑…', self._edit_source)
+        self.btn_edit = self.source_menu.addAction('编辑', self._edit_source)
         self.btn_toggle = self.source_menu.addAction('禁用', self._toggle_source)
         self.source_menu.addSeparator()
-        self.btn_delete = self.source_menu.addAction('删除…', self._delete_source)
+        self.btn_delete = self.source_menu.addAction('删除', self._delete_source)
         table_layout.addWidget(self.source_tree)
         layout.addWidget(table_card)
         layout.addStretch(1)
@@ -1187,6 +1192,21 @@ class MainWindow(QWidget):
         self.settings_feedback.clear()
         self._render_daily_times()
 
+    def _on_remove_daily_clicked(self, index: int) -> None:
+        if not 0 <= index < len(self._daily_times):
+            return
+        text = self._daily_times[index]
+        if not ask_confirm(
+            self._dialog_parent(),
+            '删除定时时刻',
+            f'确定要删除每天 {text} 的同步时刻吗？',
+            ok_text='删除',
+            cancel_text='取消',
+            kind='error',
+        ):
+            return
+        self._remove_daily_time(index)
+
     def _remove_daily_time(self, index: int) -> None:
         if 0 <= index < len(self._daily_times):
             self._daily_times.pop(index)
@@ -1213,10 +1233,10 @@ class MainWindow(QWidget):
             layout.addStretch(1)
             remove = _make_button('', 'titlebar', height=26)
             remove.setFixedSize(26, 26)
-            remove.setIcon(symbol('trash', self.theme['text_muted'], 13))
+            remove.setIcon(symbol('close', self.theme['text_muted'], 12))
             remove.setAccessibleName(f'删除 {text}')
             remove.setToolTip('删除该时刻')
-            remove.clicked.connect(lambda _=False, i=index: self._remove_daily_time(i))
+            remove.clicked.connect(lambda _=False, i=index: self._on_remove_daily_clicked(i))
             layout.addWidget(remove)
             self.daily_rows.addWidget(row)
         # 新内容加入后滚到底部，方便看到刚添加的时刻

@@ -388,7 +388,7 @@ QMenu::item:disabled { color: $menu_disabled; }
 QMenu::separator { height: 1px; background: $menu_separator; margin: 4px 8px; }
 QMenu::indicator { width: 0px; height: 0px; }
 
-QToolTip { background-color: $tooltip_bg; color: $tooltip_text; border: 1px solid $tooltip_border; padding: 4px 8px; border-radius: 6px; }
+QToolTip { background-color: $tooltip_bg; color: $tooltip_text; border: 1px solid $tooltip_border; padding: 6px 10px; font-size: 12px; border-radius: 7px; }
 """
 )
 

@@ -11,7 +11,7 @@ import pytest
 pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QTime  # noqa: E402
-from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
+from PySide6.QtWidgets import QApplication, QDialog, QPushButton  # noqa: E402
 
 from timeseek import paths  # noqa: E402
 from timeseek import APP_NAME, __version__  # noqa: E402
@@ -331,7 +331,7 @@ class TestMainWindow:
         assert window.time_field.editor.time().toString("HH:mm") == "09:00"
         assert window.apply_btn.isEnabled() is True
 
-    def test_daily_times_add_remove_and_apply(self, ui_app, tmp_path):
+    def test_daily_times_add_remove_and_apply(self, ui_app, tmp_path, monkeypatch):
         application, window = ui_app
         window._switch_tab(1)
         window.daily_btn.click()
@@ -347,9 +347,19 @@ class TestMainWindow:
         assert window.daily_rows.count() == 2
         assert window.daily_count.text() == "2/16"
         assert "已在列表中" in window.settings_feedback.text()
-        # 删除第一个（07:00）
+        # 删除第一个（07:00）：先弹窗确认，确认后才删除
+        asked: list[tuple] = []
+        monkeypatch.setattr(
+            ui_module,
+            "ask_confirm",
+            lambda parent, title, text, **kw: asked.append((title, text, kw)) or True,
+        )
         first_row = window.daily_rows.itemAt(0).widget()
         first_row.findChild(QPushButton).click()
+        assert len(asked) == 1
+        assert asked[0][0] == "删除定时时刻"
+        assert "07:00" in asked[0][1]
+        assert asked[0][2]["ok_text"] == "删除"
         assert window._daily_times == ["09:30"]
         # 应用：按间隔与每天定时互斥，选中每天定时后配置切换为 daily
         window.step_interval.editor.setValue(45)
@@ -371,6 +381,34 @@ class TestMainWindow:
         assert application.config.schedule_mode == "interval"
         assert application.scheduler.daily_times is None
         assert f"每 45 分钟" in window.schedule_hint.text()
+
+    def test_remove_daily_time_cancel_keeps_item(self, ui_app, monkeypatch):
+        _application, window = ui_app
+        window._switch_tab(1)
+        window.daily_btn.click()
+        window._daily_times = ["08:00", "18:00"]
+        window._render_daily_times()
+        asked: list[bool] = []
+        monkeypatch.setattr(ui_module, "ask_confirm", lambda *a, **k: asked.append(True) or False)
+        window._on_remove_daily_clicked(0)
+        assert asked == [True]
+        assert window._daily_times == ["08:00", "18:00"]
+        monkeypatch.setattr(ui_module, "ask_confirm", lambda *a, **k: True)
+        window._on_remove_daily_clicked(0)
+        assert window._daily_times == ["18:00"]
+        window._on_remove_daily_clicked(99)  # 越界忽略
+        assert window._daily_times == ["18:00"]
+
+    def test_source_actions_use_plain_labels(self, ui_app):
+        _application, window = ui_app
+        assert window.btn_edit.text() == "编辑"
+        assert window.btn_delete.text() == "删除"
+        assert window.btn_toggle.text() == "禁用"
+        window.source_tree.setCurrentItem(window.source_tree.topLevelItem(0))
+        window.source_tree.topLevelItem(0).setSelected(True)
+        window._update_source_buttons()
+        window._toggle_source()
+        assert window.btn_toggle.text() == "启用"
 
     def test_daily_mode_without_times_cannot_apply(self, ui_app):
         application, window = ui_app
@@ -475,6 +513,46 @@ class TestMainWindow:
         assert "以管理员身份启动" in asked[0][0][2]
         assert asked[0][1]["ok_text"] == "以管理员身份启动"
         assert asked[0][1]["cancel_text"] == "取消"
+        assert restarted == [True]
+        assert started == []
+
+    def test_ask_confirm_forwards_cancel_text(self, qapp, monkeypatch):
+        captured: dict = {}
+
+        class FakeDialog:
+            def __init__(self, parent, title, text, **kwargs):
+                captured.update(title=title, text=text, kwargs=kwargs)
+
+            def exec(self):
+                return QDialog.Accepted
+
+        monkeypatch.setattr(ui_module, "ConfirmDialog", FakeDialog)
+        assert ui_module.ask_confirm(None, "标题", "内容", ok_text="删除", cancel_text="取消", kind="error") is True
+        assert captured["kwargs"] == {"ok_text": "删除", "cancel_text": "取消", "kind": "error"}
+
+    def test_sync_click_non_admin_real_dialog_path(self, ui_app, monkeypatch):
+        # 使用真实的 ask_confirm 走完整弹窗路径（只替换对话框的 exec），避免关键字参数不匹配等回归
+        application, window = ui_app
+        application.admin = False
+        application.config.dry_run = False
+        captured: dict = {}
+
+        class FakeDialog:
+            def __init__(self, parent, title, text, **kwargs):
+                captured.update(title=title, text=text, kwargs=kwargs)
+
+            def exec(self):
+                return QDialog.Accepted
+
+        restarted: list[bool] = []
+        started: list[str] = []
+        monkeypatch.setattr(ui_module, "ConfirmDialog", FakeDialog)
+        monkeypatch.setattr(application, "restart_as_admin", lambda: restarted.append(True))
+        monkeypatch.setattr(application, "start_sync", lambda trigger="manual": started.append(trigger))
+        window._on_sync_clicked()
+        assert captured["title"] == "需要管理员权限"
+        assert captured["kwargs"]["ok_text"] == "以管理员身份启动"
+        assert captured["kwargs"]["cancel_text"] == "取消"
         assert restarted == [True]
         assert started == []
 
