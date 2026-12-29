@@ -9,7 +9,7 @@ description = "TimeSeek — 轻量 Windows 时间同步工具：多源并发、�
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
-authors = [{ name = "GuLu-ch" }]
+authors = [{ name = "Gulu" }]
 keywords = ["windows", "time", "ntp", "sntp", "clock", "sync", "tray", "pyside6"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",

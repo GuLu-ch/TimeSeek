@@ -11,7 +11,7 @@
   <img alt="ui" src="https://img.shields.io/badge/UI-PySide6%20(Qt%206)-41CD52.svg">
 </p>
 
-GitHub：<https://github.com/GuLu-ch/TimeSeek>
+GitHub：<https://github.com/GuLu-ch/TimeSeek>　·　作者：Gulu
 
 ---
 
@@ -378,6 +378,10 @@ A：先在程序里关闭「开机自启」并退出程序；删除 `TimeSeek.ex
 3. 代码风格与现有模块保持一致（中文注释/日志、类型标注、`from __future__ import annotations`）。
 
 ## 更新记录
+
+### v1.1.1
+
+- 「关于」页面重做：醒目显示当前版本号（`v1.1.1`）与作者 Gulu（GitHub：GuLu-ch），移除日志目录、数据目录、配置文件三行路径信息。
 
 ### v1.1.0
 

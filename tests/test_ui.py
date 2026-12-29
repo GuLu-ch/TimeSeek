@@ -14,7 +14,7 @@ from PySide6.QtCore import QTime  # noqa: E402
 from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
 from timeseek import paths  # noqa: E402
-from timeseek import APP_NAME  # noqa: E402
+from timeseek import APP_NAME, __version__  # noqa: E402
 from timeseek import themes as themes_module  # noqa: E402
 from timeseek import ui as ui_module  # noqa: E402
 from timeseek.app import Application  # noqa: E402
@@ -426,6 +426,26 @@ class TestMainWindow:
         window._switch_tab(1)
         window.interval_btn.click()
         assert (window.width(), window.height()) == (width, height)
+
+    def test_about_dialog_shows_version_author_without_paths(self, ui_app, monkeypatch):
+        _application, window = ui_app
+        captured: dict = {}
+        monkeypatch.setattr(
+            ui_module,
+            "show_message",
+            lambda parent, title, text, kind="info": captured.update(title=title, text=text, kind=kind),
+        )
+        window._show_about()
+        text = captured["text"]
+        assert captured["title"] == f"关于 {APP_NAME}"
+        assert f"v{__version__}" in text
+        assert "作者：Gulu" in text
+        assert "GitHub：GuLu-ch" in text
+        assert "许可证：MIT" in text
+        # 关于页不再显示日志目录、数据目录与配置文件路径
+        assert "日志目录" not in text
+        assert "数据目录" not in text
+        assert "配置文件" not in text
 
     def test_sync_click_as_non_admin_asks_to_elevate(self, ui_app, monkeypatch):
         application, window = ui_app

@@ -55,7 +55,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import APP_DESCRIPTION, APP_NAME, APP_TITLE, REPO_URL, __version__, paths
+from . import (
+    APP_AUTHOR,
+    APP_DESCRIPTION,
+    APP_NAME,
+    APP_TITLE,
+    AUTHOR_GITHUB,
+    REPO_URL,
+    __version__,
+    paths,
+)
 from .config import (
     DEFAULT_INTERVAL_MINUTES,
     DEFAULT_ROUNDS,
@@ -1704,11 +1713,10 @@ class MainWindow(QWidget):
 
     def _show_about(self) -> None:
         text = (
-            f"版本 {__version__} · {APP_DESCRIPTION}\n\n"
-            f"日志目录：{paths.log_dir()}\n"
-            f"数据目录：{paths.data_dir()}\n"
-            f"配置文件：{self.app.store.path}\n\n"
-            f"GitHub：{REPO_URL}\n"
+            f"{APP_NAME}  v{__version__}\n"
+            f"{APP_DESCRIPTION}\n\n"
+            f"作者：{APP_AUTHOR}（GitHub：{AUTHOR_GITHUB}）\n"
+            f"项目主页：{REPO_URL}\n"
             f"技术栈：Python · PySide6（Qt 6）· 纯标准库 SNTP\n"
             f"许可证：MIT"
         )
