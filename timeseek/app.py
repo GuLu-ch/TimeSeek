@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from . import APP_DESCRIPTION, APP_NAME, APP_TITLE, __version__, autostart, paths
+from . import APP_DESCRIPTION, APP_NAME, APP_TITLE, __version__, autostart, paths, w32time
 from .config import Config, ConfigStore, SourceConfig, dedupe_sources
 from .logging_setup import setup_logging
 from .scheduler import SyncScheduler
@@ -84,6 +84,11 @@ class RunResult:
         reason = self.error or self.outcome.error or "未知错误"
         return f"同步失败：{reason}"
 
+    @property
+    def low_precision(self) -> bool:
+        """本次是否使用了 HTTP 时间兜底（精度约 1 秒）。"""
+        return self.outcome.via_http_fallback
+
     def notification(self) -> tuple[str, str]:
         """返回托盘通知的 ``(标题, 内容)``。"""
         best = self.outcome.best
@@ -94,7 +99,8 @@ class RunResult:
             f"耗时 {format_duration(self.outcome.elapsed)}"
         )
         if self.applied:
-            return (f"{APP_NAME} · 时间已校准", f"修正 {format_offset(best.offset)}（{detail}）")
+            suffix = "（HTTP 兜底，精度约 1 秒）" if self.low_precision else ""
+            return (f"{APP_NAME} · 时间已校准", f"修正 {format_offset(best.offset)}{suffix}（{detail}）")
         if self.dry_run:
             return (
                 f"{APP_NAME} · 检测完成（模拟）",
@@ -109,10 +115,11 @@ class RunResult:
         """界面状态区的大标题。"""
         best = self.outcome.best
         if self.outcome.success and best is not None:
+            suffix = "（HTTP 兜底）" if self.low_precision else ""
             if self.applied:
-                return f"时间已校准：修正 {format_offset(best.offset)}"
+                return f"时间已校准{suffix}：修正 {format_offset(best.offset)}"
             if self.dry_run:
-                return f"检测完成（模拟模式）：本机偏差 {format_offset(best.offset)}"
+                return f"检测完成（模拟模式）{suffix}：本机偏差 {format_offset(best.offset)}"
             return f"检测到偏差 {format_offset(best.offset)}，但未能修改系统时间"
         return f"同步失败：{self.outcome.error or self.error or '未知错误'}"
 
@@ -157,6 +164,8 @@ class Application:
         self._cancel_event = threading.Event()
         self._quitting = False
         self._autostart_busy = False
+        self.w32time_status: w32time.W32TimeStatus | None = None
+        self._w32time_busy = False
         self._probe_running = False
         self.autostart_enabled = False
         self.autostart_mode = ""
@@ -254,7 +263,12 @@ class Application:
                 log.info(message)
                 self.events.put(("progress", message))
 
-            outcome = sync_time(cfg, on_progress=progress, cancel_event=cancel_event)
+            outcome = sync_time(
+                cfg,
+                on_progress=progress,
+                cancel_event=cancel_event,
+                http_fallback=cfg.http_fallback,
+            )
             result = self._finalize_sync(cfg, outcome, trigger)
         except Exception as exc:  # noqa: BLE001 - 兜底，避免工作线程静默失败
             log.exception("同步过程出现未预期错误")
@@ -308,7 +322,14 @@ class Application:
             )
 
         for item in outcome.results:
-            if item.ok:
+            if item.ok and item.low_precision:
+                log.warning(
+                    "  ⚠ %s：HTTP 时间兜底（偏差 %s，延迟 %s，精度约 1 秒）",
+                    item.display(),
+                    format_offset(item.offset),
+                    format_ms(item.delay),
+                )
+            elif item.ok:
                 log.info(
                     "  ✓ %s：偏差 %s，延迟 %s，Stratum %s（尝试 %d 次）",
                     item.display(),
@@ -485,6 +506,65 @@ class Application:
         self.events.put(("autostart_finished", ok, message))
 
     # ------------------------------------------------------------------
+    # Windows Time 服务（w32time）诊断与一键修复
+    # ------------------------------------------------------------------
+    def refresh_w32time_status(self) -> None:
+        """在后台线程读取 w32time 状态（执行 sc 命令，避免阻塞界面）。"""
+        if self._w32time_busy:
+            return
+        self._w32time_busy = True
+        threading.Thread(
+            target=self._w32time_status_worker, name="timeseek-w32time-status", daemon=True
+        ).start()
+
+    def _w32time_status_worker(self) -> None:
+        try:
+            self.w32time_status = w32time.read_status()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("读取 Windows Time 服务状态失败：%s", exc)
+            self.w32time_status = w32time.W32TimeStatus()
+        finally:
+            self._w32time_busy = False
+        self.events.put(("w32time_status", self.w32time_status))
+
+    def request_repair_w32time(self) -> bool:
+        """请求一键修复 Windows Time 服务（需要管理员权限，可能弹出 UAC）。"""
+        if self._quitting or self._w32time_busy:
+            return False
+        self._w32time_busy = True
+        self.events.put(("w32time_busy", None))
+        threading.Thread(
+            target=self._w32time_repair_worker, name="timeseek-w32time-repair", daemon=True
+        ).start()
+        return True
+
+    def _w32time_repair_worker(self) -> None:
+        ok: bool = False
+        report: list[str] = []
+        try:
+            if self.admin:
+                ok, report = w32time.repair()
+            else:
+                launched, exit_code, error = run_elevated(["--repair-w32time"], wait=True)
+                report.append("已通过管理员授权执行修复" if launched else f"未获得管理员授权：{error}")
+                if launched:
+                    after = w32time.read_status()
+                    ok = exit_code == 0 and after.ok
+                    report.append("当前状态：" + after.summary())
+        except Exception as exc:  # noqa: BLE001
+            log.exception("修复 Windows Time 服务时发生错误")
+            report.append(f"修复时发生错误：{describe_exception(exc)}")
+        finally:
+            self._w32time_busy = False
+        for line in report:
+            (log.info if ok else log.warning)("w32time：%s", line)
+        try:
+            self.w32time_status = w32time.read_status()
+        except Exception:  # noqa: BLE001
+            pass
+        self.events.put(("w32time_repaired", ok, "\n".join(report), self.w32time_status))
+
+    # ------------------------------------------------------------------
     # 配置修改（主线程调用）
     # ------------------------------------------------------------------
     def _save_config(self) -> bool:
@@ -526,6 +606,7 @@ class Application:
         minimize_to_tray: bool,
         notify: bool,
         dry_run: bool = False,
+        http_fallback: bool = True,
         schedule_mode: str = "interval",
         daily_times: list[str] | None = None,
     ) -> bool:
@@ -541,6 +622,7 @@ class Application:
         cfg.minimize_to_tray = bool(minimize_to_tray)
         cfg.notify = bool(notify)
         cfg.dry_run = bool(dry_run)
+        cfg.http_fallback = bool(http_fallback)
         cfg.normalize()
         self.config = cfg
         saved = self._save_config()
@@ -749,6 +831,8 @@ class Application:
                 window.open_data_dir()
             else:
                 self._open_path(paths.data_dir())
+        elif name == "repair_w32time":
+            self.request_repair_w32time()
         elif name == "quit":
             self.quit()
         else:
@@ -798,6 +882,18 @@ class Application:
             if tray is not None and not self.is_window_visible():
                 title = APP_NAME if ok else f"{APP_NAME} · 开机自启设置失败"
                 tray.notify(message, title)
+        elif kind == "w32time_status":
+            self.w32time_status = payload[0]
+            if window is not None:
+                window.on_w32time_status(payload[0])
+        elif kind == "w32time_busy":
+            if window is not None:
+                window.set_w32time_busy(True)
+        elif kind == "w32time_repaired":
+            ok, report, status = bool(payload[0]), str(payload[1]), payload[2]
+            self.w32time_status = status
+            if window is not None:
+                window.on_w32time_repaired(ok, report, status)
         elif kind == "cmd":
             self._handle_command(payload[0], payload[1] if len(payload) > 1 else None)
         else:
@@ -874,6 +970,7 @@ class Application:
         if self.instance is not None:
             self.instance.start_watcher(self.show_window)
         self._refresh_autostart_state()
+        self.refresh_w32time_status()
         self.window.on_config_changed()
         self._sync_scheduler_state(reset_timer=False)
         if self.config.sync_on_start:
@@ -962,7 +1059,7 @@ def cli_sync(config_path: str | None = None, dry_run: bool = False) -> int:
         log.info(message)
         _emit(f"  {message}")
 
-    outcome = sync_time(cfg, on_progress=progress)
+    outcome = sync_time(cfg, on_progress=progress, http_fallback=cfg.http_fallback)
     for item in outcome.results:
         if item.ok:
             _emit(
@@ -1032,6 +1129,11 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("on", "off"),
         help="创建/删除开机自启项（供提权辅助进程调用）",
     )
+    parser.add_argument(
+        "--repair-w32time",
+        action="store_true",
+        help="一键修复 Windows Time 服务（供提权辅助进程调用）",
+    )
     parser.add_argument("--log-console", action="store_true", help=argparse.SUPPRESS)
     return parser
 
@@ -1047,6 +1149,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.autostart:
         setup_logging()
         return autostart.cli(args.autostart == "on")
+
+    if args.repair_w32time:
+        setup_logging()
+        ok, report = w32time.repair()
+        for line in report:
+            (log.info if ok else log.error)("w32time 修复：%s", line)
+        return 0 if ok else 1
 
     if args.sync:
         return cli_sync(args.config, dry_run=args.dry_run)

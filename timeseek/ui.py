@@ -1111,6 +1111,8 @@ class MainWindow(QWidget):
         self.sw_sync_on_start = ToggleSwitch()
         self.sw_minimize = ToggleSwitch()
         self.sw_notify = ToggleSwitch()
+        self.sw_http_fallback = ToggleSwitch()
+        self.sw_http_fallback.setAccessibleName('HTTP 时间兜底')
         self.sw_autostart = ToggleSwitch()
         self.sw_autostart.setAccessibleName('开机自启')
         for label, switch in (
@@ -1121,6 +1123,8 @@ class MainWindow(QWidget):
         ):
             options.addWidget(_divider())
             options.addWidget(self._setting_row(label, switch))
+        options.addWidget(_divider())
+        options.addWidget(self._setting_row('NTP 全部失败时使用网络时间兜底', self.sw_http_fallback))
         autostart = self._settings_group(layout)
         self.sw_autostart.clicked.connect(self._on_toggle_autostart)
         login = QHBoxLayout()
@@ -1129,6 +1133,20 @@ class MainWindow(QWidget):
         login.addWidget(self.autostart_hint, 1)
         login.addWidget(self.sw_autostart)
         autostart.addLayout(login)
+
+        # Windows 时间服务（w32time）诊断与一键修复
+        w32 = self._settings_group(layout)
+        w32_row = QHBoxLayout()
+        w32_row.addWidget(_make_label('Windows 时间服务', 'section'), 1)
+        self.w32time_btn = _make_button('一键修复', height=28)
+        self._symbols.append((self.w32time_btn, 'sync'))
+        self.w32time_btn.clicked.connect(lambda: self.app.request_repair_w32time())
+        w32_row.addWidget(self.w32time_btn)
+        w32.addLayout(w32_row)
+        self.w32time_status_label = _make_label('正在读取 Windows 时间服务状态…', 'muted', wrap=True)
+        w32.addWidget(self.w32time_status_label)
+        self.w32time_hint = _make_label('', 'hint', wrap=True)
+        w32.addWidget(self.w32time_hint)
         layout.addStretch(1)
 
         save_row = QHBoxLayout()
@@ -1306,6 +1324,7 @@ class MainWindow(QWidget):
         self.sw_sync_on_start.setChecked(bool(cfg.sync_on_start))
         self.sw_minimize.setChecked(bool(cfg.minimize_to_tray))
         self.sw_notify.setChecked(bool(cfg.notify))
+        self.sw_http_fallback.setChecked(bool(cfg.http_fallback))
 
     def _schedule_signature(self):
         cfg = self.app.config
@@ -1664,6 +1683,7 @@ class MainWindow(QWidget):
             minimize_to_tray=bool(self.sw_minimize.isChecked()),
             notify=bool(self.sw_notify.isChecked()),
             dry_run=bool(self.sw_dry_run.isChecked()),
+            http_fallback=bool(self.sw_http_fallback.isChecked()),
             schedule_mode="daily" if daily else "interval",
             daily_times=list(self._daily_times),
         )
@@ -1690,7 +1710,37 @@ class MainWindow(QWidget):
         self.sw_sync_on_start.setChecked(True)
         self.sw_minimize.setChecked(True)
         self.sw_notify.setChecked(True)
+        self.sw_http_fallback.setChecked(True)
         self.settings_feedback.setText('默认值待应用')
+
+    def on_w32time_status(self, status) -> None:
+        if self._closing:
+            return
+        self._refresh_w32time_ui(status)
+
+    def set_w32time_busy(self, busy: bool) -> None:
+        if self._closing:
+            return
+        self.w32time_btn.setEnabled(not busy)
+        self.w32time_btn.setText('正在修复…' if busy else '一键修复')
+
+    def on_w32time_repaired(self, ok: bool, report: str, status) -> None:
+        if self._closing:
+            return
+        self.set_w32time_busy(False)
+        self._refresh_w32time_ui(status)
+        kind = 'ok' if ok else 'warning'
+        show_message(self._dialog_parent(), 'Windows 时间服务修复完成' if ok else 'Windows 时间服务修复未完成', report or '没有返回结果', kind)
+
+    def _refresh_w32time_ui(self, status) -> None:
+        issues = status.issues if status is not None else []
+        if status is None:
+            self.w32time_status_label.setText('正在读取 Windows 时间服务状态…')
+        elif status.ok and not issues:
+            self.w32time_status_label.setText('Windows 时间服务运行正常 · ' + status.summary())
+        else:
+            self.w32time_status_label.setText('Windows 时间服务需要修复 · ' + (status.summary() or '未知'))
+        self.w32time_hint.setText('；'.join(issues) if issues else '用于修复 Windows 自带的时间同步；TimeSeek 本身不依赖该服务。')
 
     def _on_elevate(self) -> None:
         self.app.restart_as_admin()

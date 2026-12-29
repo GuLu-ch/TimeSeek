@@ -153,6 +153,7 @@ class Config:
     notify: bool = True
     dry_run: bool = False
     theme: str = "auto"  # auto（跟随系统） / dark / light
+    http_fallback: bool = True  # 所有 NTP 来源失败时，使用 HTTPS Date 头做低精度兜底
 
     # ---- 校验后的字段读写 ----
     def normalize(self) -> "Config":
@@ -172,6 +173,7 @@ class Config:
         self.minimize_to_tray = _to_bool(self.minimize_to_tray, True)
         self.notify = _to_bool(self.notify, True)
         self.dry_run = _to_bool(self.dry_run, False)
+        self.http_fallback = _to_bool(self.http_fallback, True)
         self.theme = normalize_theme(self.theme)
         self.sources = dedupe_sources(self.sources)
         return self
@@ -193,6 +195,7 @@ class Config:
             "minimize_to_tray": self.minimize_to_tray,
             "notify": self.notify,
             "dry_run": self.dry_run,
+            "http_fallback": self.http_fallback,
             "theme": self.theme,
         }
 
@@ -229,6 +232,7 @@ class Config:
             minimize_to_tray=data.get("minimize_to_tray", default.minimize_to_tray),
             notify=data.get("notify", default.notify),
             dry_run=data.get("dry_run", default.dry_run),
+            http_fallback=data.get("http_fallback", default.http_fallback),
             theme=data.get("theme", default.theme),
         )
         return cfg.normalize()

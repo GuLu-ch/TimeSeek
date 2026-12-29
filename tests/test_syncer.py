@@ -432,6 +432,81 @@ class TestValidationAndRobustness:
         assert cfg.to_dict() == before
 
 
+class TestHttpFallback:
+    def _config(self, **kw):
+        cfg = make_config(rounds=1)
+        return cfg
+
+    def test_fallback_used_when_all_ntp_fail(self):
+        fake = FakeQuery(default=NtpError("请求超时"))
+        http_results = []
+
+        def http_query(url, timeout):
+            http_results.append(url)
+            return NtpResult(host=url, port=443, offset=1.5, delay=0.3, stratum=15, server_time=1.0, t1=0.8, t4=1.1)
+
+        outcome = sync_time(
+            self._config(), query_fn=fake, http_fallback=True, http_query=http_query,
+            http_urls=("https://a.test", "https://b.test"), round_grace=0.05, success_grace=0.05,
+        )
+        assert outcome.success is True
+        assert outcome.via_http_fallback is True
+        assert outcome.best is not None and outcome.best.low_precision is True
+        assert outcome.best.host == "https://a.test"
+        assert "HTTP 兜底" in outcome.best.display()
+        assert http_results == ["https://a.test"]  # 第一个成功即停止
+        assert outcome.rounds_used == 1
+        assert len(outcome.failed) == 3
+        assert len(outcome.results) == 4
+
+    def test_fallback_disabled_keeps_failure(self):
+        fake = FakeQuery(default=NtpError("请求超时"))
+        calls = []
+        outcome = sync_time(
+            self._config(), query_fn=fake, http_fallback=False,
+            http_query=lambda u, t: calls.append(u), round_grace=0.05, success_grace=0.05,
+        )
+        assert outcome.success is False
+        assert calls == []
+        assert "HTTP" not in (outcome.error or "")
+
+    def test_fallback_all_urls_fail_reports_hint(self):
+        fake = FakeQuery(default=NtpError("请求超时"))
+
+        def http_query(url, timeout):
+            raise NtpError("网络错误: timeout")
+
+        outcome = sync_time(
+            self._config(), query_fn=fake, http_fallback=True, http_query=http_query,
+            http_urls=("https://a.test", "https://b.test"), round_grace=0.05, success_grace=0.05,
+        )
+        assert outcome.success is False
+        assert "UDP 123" in outcome.error
+
+    def test_fallback_skipped_when_cancelled(self):
+        cancel = threading.Event()
+        fake = FakeQuery(default=lambda h, p, t: (cancel.set(), NtpError("请求超时"))[1])
+        calls = []
+        outcome = sync_time(
+            self._config(), query_fn=fake, cancel_event=cancel, http_fallback=True,
+            http_query=lambda u, t: calls.append(u), round_grace=0.05, success_grace=0.05,
+        )
+        assert outcome.success is False
+        assert outcome.error == "同步已取消"
+        assert calls == []
+
+    def test_fallback_not_used_when_ntp_succeeds(self):
+        fake = FakeQuery(default=ok_result("a.test"))
+        calls = []
+        outcome = sync_time(
+            self._config(), query_fn=fake, http_fallback=True,
+            http_query=lambda u, t: calls.append(u), round_grace=0.05, success_grace=0.05,
+        )
+        assert outcome.success is True
+        assert outcome.via_http_fallback is False
+        assert calls == []
+
+
 class TestProbeSources:
     def test_probes_each_source_once_and_waits_for_all(self):
         from timeseek.syncer import probe_sources

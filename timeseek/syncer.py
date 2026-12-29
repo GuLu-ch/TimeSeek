@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Callable, Sequence
 
 from .config import Config, SourceConfig
+from .http_time import DEFAULT_HTTP_TIME_URLS, HTTP_STRATUM, query_http_time
 from .sntp import NtpError, NtpResult, query as sntp_query
 from .timeutil import describe_exception, format_ms, format_offset
 
@@ -39,8 +40,11 @@ class SourceResult:
     stratum: int | None = None
     error: str | None = None
     attempts: int = 0
+    low_precision: bool = False  # True 表示来自 HTTP Date 头兜底，精度约 1 秒
 
     def display(self) -> str:
+        if self.low_precision:
+            return f"{self.host}（HTTP 兜底）"
         return self.host if self.port == 123 else f"{self.host}:{self.port}"
 
 
@@ -70,6 +74,11 @@ class SyncOutcome:
     rounds_used: int
     elapsed: float  # 总耗时（秒）
     error: str | None = None
+
+    @property
+    def via_http_fallback(self) -> bool:
+        """是否使用了低精度的 HTTP 时间兜底。"""
+        return bool(self.best is not None and self.best.low_precision)
 
     @property
     def failed(self) -> list[SourceResult]:
@@ -226,12 +235,19 @@ def sync_time(
     cancel_event: threading.Event | None = None,
     round_grace: float = DEFAULT_ROUND_GRACE,
     success_grace: float = DEFAULT_SUCCESS_GRACE,
+    http_fallback: bool = False,
+    http_query: Callable[[str, float], NtpResult] | None = None,
+    http_urls: Sequence[str] | None = None,
+    http_timeout: float = 5.0,
 ) -> SyncOutcome:
     """按配置执行一次多源、多轮同步。
 
     流程：每轮并发查询所有尚未成功的来源；本轮出现任意成功响应后，
     再短暂收集其它来源的响应（默认 0.25 秒）用于择优，然后立即返回；
     若本轮全部失败，则仅对失败的来源进入下一轮重试，直到用尽轮数。
+
+    当 ``http_fallback`` 开启且所有轮次均失败时，依次向 ``http_urls`` 发送
+    HEAD 请求，用响应中的 ``Date`` 头做低精度兜底（仅当网络允许 HTTPS 时有效）。
 
     择优规则：``delay`` 最小者优先，延迟相同则 ``stratum`` 更小者优先。
     """
@@ -360,14 +376,69 @@ def sync_time(
         )
 
     elapsed = time.monotonic() - started
+    error = f"经过 {rounds_used} 轮尝试，{len(sources)} 个时间源均未返回有效响应"
+
+    if http_fallback:
+        if cancel_event is not None and cancel_event.is_set():
+            return SyncOutcome(False, None, results, rounds_used, elapsed, "同步已取消")
+        _safe_progress(on_progress, "NTP 来源均不可达，尝试 HTTP 时间兜底（低精度）…")
+        fallback = _http_fallback(
+            http_urls or DEFAULT_HTTP_TIME_URLS,
+            http_query or query_http_time,
+            http_timeout,
+        )
+        if fallback is not None:
+            fallback.attempts = 1
+            results.append(fallback)
+            log.warning("所有 NTP 来源失败，已使用 HTTP 时间兜底：%s（偏差 %s）", fallback.host, format_offset(fallback.offset))
+            _safe_progress(
+                on_progress,
+                f"已通过 {fallback.host} 的 HTTP 时间兜底获得时间（精度约 1 秒）",
+            )
+            return SyncOutcome(True, fallback, results, rounds_used, time.monotonic() - started, None)
+        log.warning("HTTP 时间兜底也不可用：NTP（UDP 123）与 HTTPS 均无法获得网络时间")
+        error += "；HTTP 时间兜底也不可用，请检查网络或防火墙是否拦截了 UDP 123 与 HTTPS"
+
     return SyncOutcome(
         success=False,
         best=None,
         results=results,
         rounds_used=rounds_used,
         elapsed=elapsed,
-        error=f"经过 {rounds_used} 轮尝试，{len(sources)} 个时间源均未返回有效响应",
+        error=error,
     )
+
+
+def _http_fallback(
+    urls: Sequence[str],
+    http_query: Callable[[str, float], NtpResult],
+    timeout: float,
+) -> SourceResult | None:
+    """依次尝试 HTTPS 站点，返回第一个成功的低精度结果。"""
+    for url in urls:
+        try:
+            found = http_query(url, timeout)
+        except Exception as exc:  # noqa: BLE001 - 兜底路径永不抛出
+            log.debug("HTTP 时间兜底失败 %s: %s", url, exc)
+            continue
+        try:
+            offset = float(found.offset)
+            delay = max(0.0, float(found.delay))
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if not math.isfinite(offset) or not math.isfinite(delay):
+            continue
+        return SourceResult(
+            host=url,
+            port=443,
+            ok=True,
+            offset=offset,
+            delay=delay,
+            stratum=HTTP_STRATUM,
+            error=None,
+            low_precision=True,
+        )
+    return None
 
 
 def probe_sources(

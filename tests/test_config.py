@@ -48,6 +48,7 @@ class TestDefaults:
         assert cfg.notify is True
         assert cfg.dry_run is False
         assert cfg.theme == "auto"
+        assert cfg.http_fallback is True
 
     def test_default_sources_are_valid_and_unique(self):
         hosts = [s.host for s in Config().sources]
